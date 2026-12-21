@@ -1,32 +1,21 @@
-# My Advent of AI Slop entry
+# Temple of Light
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+A wordless, first-person space for [Day 21 of Advent of AI Slop](https://advent-of-slop.quesma.com/day/21/). Give the shutter a few seconds to open.
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+Walk with WASD. Drag to look around or double-click to capture the mouse and press Escape to release it. The arrow keys move and turn, and Q and E tilt the view. On a touchscreen, drag on the left to walk and on the right to look. Sound starts on interaction.
 
-## Publishing
+## Light
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+The skylight sits 15 metres above the floor, 9.3 metres east of the central mirror. Sunlight arrives at about 31.8° from vertical. The floor mirror reverses the vertical component of the ray, placing the returning spot 9.3 metres west of centre on the ceiling.
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+The renderer samples the illuminated air along each sightline. Five shadow maps track the visitor in the two solar paths and the three coloured lamps. Reflected cameras handle the wall, floor and their shared second reflection. Haze, surface finishes, indirect light and glare are real-time approximations.
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+## Sources
 
-## More
+[Three.js](https://threejs.org/) provides the WebGL renderer and geometry tools. All architecture, materials, dust, the visitor and [Web Audio](https://developer.mozilla.org/en-US/docs/Web/API/Web_Audio_API) sounds are generated in the browser. The preview is a screenshot of the scene.
 
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
+## How it was made
 
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+GPT-6 in Codex wrote the TypeScript and GLSL and reviewed the scene from multiple viewpoints in Chrome. Exact token usage was unavailable.
 
-```sh
-pnpm install
-pnpm dev      # http://localhost:5173/
-pnpm build
-```
+Run `pnpm install` and `pnpm dev` for local development. Run `pnpm build` to typecheck and build the static site in `dist/`.

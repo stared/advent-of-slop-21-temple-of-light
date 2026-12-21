@@ -3,16 +3,42 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
     <title>Temple of Light</title>
-    <meta name="description" content="Made for Advent of AI Slop, December 2026." />
+    <meta
+      name="description"
+      content="Walk through an underground temple where a single shaft of sunlight reveals the architecture."
+    />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="Temple of Light" />
-    <meta property="og:description" content="Made for Advent of AI Slop, December 2026." />
+    <meta
+      property="og:description"
+      content="Walk through an underground temple where a single shaft of sunlight reveals the architecture."
+    />
     <meta property="og:url" content="%VITE_SITE_URL%/" />
     <meta property="og:image" content="%VITE_SITE_URL%/preview.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <script type="module" src="./src/badge.ts"></script>
     <script type="module" src="./src/main.ts"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #020407;
+        touch-action: none;
+      }
+      canvas {
+        display: block;
+        cursor: grab;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      advent-badge {
+        display: none;
+      }
+    </style>
   </head>
   <body>
     <!-- day: the day of December this was made for, 1 to 24. name: the title of that day. -->
