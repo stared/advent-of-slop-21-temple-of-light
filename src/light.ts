@@ -15,9 +15,9 @@ varying vec3 p,n;
 varying vec4 surface;
 uniform mat4 projectionMatrix;
 uniform sampler2D grain, reflectedFloor, reflectedWall;
-uniform mat4 shadowVP[5];
-uniform sampler2D shadows[5];
-uniform float opening, gallery, gate;
+uniform mat4 shadowVP[6];
+uniform sampler2D shadows[6];
+uniform float opening, alignment, gate;
 uniform vec2 bays;
 uniform int pass;
 uniform vec3 eye;
@@ -32,24 +32,49 @@ float blocked(mat4 vp,sampler2D tex,vec3 point){
   if(any(lessThan(uvz,vec3(0.)))||any(greaterThan(uvz,vec3(1.))))return 0.;
   return step(texture2D(tex,uvz.xy).r+.00032,uvz.z);
 }
-// Intersect a parallel ray with the aperture plane, then test the
-// shutter and the three fixed bands supporting the skylight.
+// Project a parallel ray back through the moving circular stop.
 float iris(vec2 q,float blur){
-  float r=length(q);
-  float mask=1.-smoothstep(-blur,blur,r-opening*2.52);
-  mask*=smoothstep(.055-blur,.055+blur,abs(r-2.16));
-  mask*=smoothstep(.04-blur,.04+blur,abs(r-1.94));
-  if(r>1.91)mask*=smoothstep(.045-blur,.045+blur,min(abs(q.x),abs(q.y)));
-  return mask;
+  float r=length(q-vec2(2.07*(1.-alignment),0.));
+  return 1.-smoothstep(-blur,blur,r-opening*mix(.81,2.03,alignment));
+}
+// The slit is expressed on the floor plane in sheared coordinates.
+float slit(vec3 x){
+  vec2 a=abs(x.xz-x.y*slope-vec2(-.6,21.32));
+  float b=.003+.0047*max(0.,3.6-x.y);
+  float cover=1.-smoothstep(-b,b,max(a.x-.74,a.y-.108));
+  return cover*(1.-blocked(shadowVP[5],shadows[5],x));
+}
+// Chord length inside the sheared rectangular shaft.
+float slitHaze(vec3 o,vec3 d,float distanceToSurface){
+  vec3 start=o-vec3(.62*o.y-.6,1.8,21.32);
+  vec3 dir=d-vec3(.62*d.y,0.,0.);
+  vec3 radius=vec3(.74,1.8,.108);
+  vec3 inv=1./mix(dir,vec3(.000001),lessThan(abs(dir),vec3(.000001)));
+  vec3 a=(-radius-start)*inv,b=(radius-start)*inv;
+  vec3 lo=min(a,b),hi=max(a,b);
+  float near=max(0.,max(lo.x,max(lo.y,lo.z)));
+  float far=min(distanceToSurface,min(hi.x,min(hi.y,hi.z)));
+  if(far<=near)return 0.;
+  float lit=1.;
+  if(abs(eye.z-21.32)<.62){
+    for(int i=0;i<8;i++){
+      vec3 x=o+d*mix(near,far,(float(i)+.5)/8.);
+      lit-=.125*blocked(shadowVP[5],shadows[5],x);
+    }
+  }
+  return .38*lit*(far-near)*exp(-.03*near);
 }
 float shaft(vec3 point,float s){
+  if(opening<=0.)return 0.;
   vec2 q=point.xz-point.y*s*slope;
   float b=.008+.0047*(15.-s*point.y);
   float a=iris(q,b);
   if(a<.001)return 0.;
   if(s<0.){
+
     float edge=.005+.0047*point.y;
     a*=.84*(1.-smoothstep(1.2-edge,1.2+edge,length(q)));
+
     if(a<.001)return 0.;
     a*=1.-blocked(shadowVP[1],shadows[1],point);
     point=vec3(q.x,0.,q.y);
@@ -64,7 +89,8 @@ export const fragmentShader =
 // (sheared) cylinder. The camera may also be inside it.
 float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
   vec2 o=ro.xz-s*ro.y*slope, d=rd.xz-s*rd.y*slope;
-  float r=s>0.?2.62:1.36;
+  o.x-=2.07*(1.-alignment);
+  float r=mix(.81,2.03,alignment)+.155;
   float a=max(dot(d,d),.000001), t=-dot(o,d)/a;
   vec2 closest=o+t*d;
   float disc=r*r-dot(closest,closest);
@@ -77,7 +103,7 @@ float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
     sum+=shaft(pos,s);
   }
   float forward=max(0.,dot(rd,normalize(vec3(.62,s,0.))));
-  return min(sum*stepSize,6.)*(.115+.085*pow(forward,6.))*exp(-.033*lo);
+  return min(sum*stepSize,6.)*(.14-.047*alignment+.07*pow(forward,6.))*exp(-.033*lo);
 }
 vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
   vec3 l=at-p;
@@ -114,48 +140,41 @@ void main(){
   float fine=noise(uv*213.)*.35+noise(uv*74.)*.19;
   float grit=coarse+fine;
   vec3 base=surface.rgb;
-  if(kind==0||kind==3||kind==5){
+  if(kind==0||kind==3||kind==5||kind==7){
     float streak=noise(uv*vec2(83.,1.7))*.115;
     float joint=1.-smoothstep(.003,.005+fwidth(seam),seam);
     float holes=1.-smoothstep(.013,.023,length(abs(fract(uv/tile)-.5)*tile-vec2(.32,.18)));
     base*=max(.05,1.+grit*1.35+streak*1.35+noise(floor(uv/tile)*13.)*.14)* (1.-.72*joint)*(1.-.75*holes);
   }else if(kind==1)base*=1.+grit*.45;
   float floorR=length(p.xz);
-  float opened=opening*opening;
+  float opened=opening*opening*mix(.38,1.,alignment);
   float occ=(.42+.58*smoothstep(0.,1.5,min(15.-abs(p.x),19.-abs(p.z))));
   if(kind==3){
     float dz=min(abs(abs(p.z)-17.),min(abs(abs(p.z)-12.),abs(abs(p.z)-6.95)));
     occ*=.16+.84*smoothstep(.86,2.25,max(abs(abs(p.x)-7.),dz));
     occ*=.35+.65*smoothstep(.06,.48,length(p.xz-eye.xz));
   }else occ*=.38+.62*smoothstep(0.,.86,p.y);
-  vec3 light=sky*(.008+.052*opened)*(.75+.25*nn.y);
+  // Small lift for dark adaptation, strongest before the main iris opens.
+  vec3 light=sky*(.04+.027*opened)*(.75+.25*nn.y);
   // Approximate diffuse return from the sunlit floor and ceiling.
-  light+=sun*opened*(lamp(vec3(0.,.3,0.),nn,v,9.)*1.95
-                  +lamp(vec3(-9.3,14.7,0.),nn,v,5.)*1.25);
-  light+=sky*opened*lamp(vec3(9.3,15.,0.),nn,v,9.)*1.5;
-  float side=sign(p.x);
-  light+=(.04+.96*gallery)*sky*lamp(vec3(side*13.8,9.,p.z),nn,v,3.)*.37;
-  light+=(.03+.97*gallery)*sun*lamp(vec3(p.x,4.,17.65),nn,v,3.)*.7;
-  light+=(.03+.97*gallery)*sky*lamp(vec3(side*7.,5.,-17.),nn,v,5.)*.47;
-  light+=(.03+.97*bays.y)*sky*lamp(vec3(12.,2.8,clamp(p.z,-5.,5.)),nn,v,1.)*.6;
-  vec2 radial=p.xy-vec2(0.,5.45);
-  light+=sun*lamp(vec3(normalize(radial)*4.85+vec2(0.,5.45),-18.),nn,v,.8)*1.3;
-  float z=abs(p.z)>12.?15.:9.;
-  light+=sun*lamp(vec3(side*5.15,.42,sign(p.z)*z),nn,v,.4)*1.46;
+  light+=sun*opened*(lamp(vec3(2.07*(1.-alignment),.3,0.),nn,v,9.)*2.1
+                  +lamp(vec3(-9.3,14.7,0.),nn,v,5.)*alignment*1.25);
+  light+=sky*opened*lamp(vec3(9.3+2.07*(1.-alignment),15.,0.),nn,v,9.)*1.5;
+  light+=bays.y*sky*lamp(vec3(12.,2.8,clamp(p.z,-5.,5.)),nn,v,1.)*.6;
+  // Diffuse return from the passage reaches the first rows of stone
+  // through the open doorway, with its width set by the moving leaves.
+  if(p.z<19.&&gate>0.){
+    float reach=gate+.32*max(0.,19.-p.z);
+    light+=sun*lamp(vec3(-.25,1.7,19.5),nn,v,7.)*gate*.52*
+      (1.-smoothstep(.65*reach,1.35*reach,abs(p.x)));
+  }
   light*=occ;
+  // A fixed slit through the roof sieves the same sunlight into the passage.
   if(p.z>18.99){
-    // Recessed lamps at each portal graze the rough formwork and wet floor.
-    float station=20.+3.*clamp(floor((p.z-18.5)/3.),0.,6.);
     float contact=smoothstep(.02,.42,min(2.54-abs(p.x),3.64-p.y));
-    light=sky*.033+sky*(lamp(vec3(0.,2.97,23.),nn,v,.7)+lamp(vec3(0.,2.97,32.),nn,v,.7))*2.4;
-    light+=sun*lamp(vec3(side*1.84,.34,station),nn,v,.32)*1.6;
-    vec2 center=vec2(side*gate,1.71);
-    light+=sun*lamp(vec3(normalize(p.xy-center)*.96+center,19.99),nn,v,.28)*1.55;
-    // The damp aggregate catches a fine grazing glint between the fixtures.
-    float scratches=noise(vec2(uv.x*145.,uv.y*6.));
-    base*=1.+scratches*.16+noise(uv*16.)*.2;
-    if(kind==1||kind==8)base*=.69+.38*noise(uv*3.);
-    light*=.26+.74*contact;
+    light=sky*.042+sun*lamp(vec3(-.6,.26,21.32),nn,v,.9)*1.5;
+    light+=sky*lamp(vec3(1.63,3.57,21.32),nn,v,1.4)*.83;
+    light*=.31+.69*contact;
     if(kind==3){
       float wet=smoothstep(-.095,.06,noise(p.xz*vec2(2.2,5.1))*.28+coarse);
       base*=.88-.49*wet;
@@ -165,7 +184,7 @@ void main(){
   if(p.x< -8.21)light+=smoothstep(0.,1.,bays.x)*vec3(projector(-1.45,shadowVP[2],shadows[2],nn),
     projector(0.,shadowVP[3],shadows[3],nn),projector(1.45,shadowVP[4],shadows[4],nn))*1.85;
   vec3 l=normalize(vec3(.62,1.,0.));
-  float incoming=shaft(p,1.)*max(0.,dot(nn,l));
+  float incoming=(shaft(p,1.)+slit(p))*max(0.,dot(nn,l));
   l.y=-l.y;
   float returned=shaft(p,-1.)*max(0.,dot(nn,l));
   light+=sun*14.*(incoming+returned);
@@ -175,9 +194,10 @@ void main(){
   screen.x=1.-screen.x;
   if(kind==3){
     float mirror=1.-step(1.2,floorR);
-    float fresnel=.065+.46*pow(1.-abs(v.y),5.);
+    float fresnel=.037+.26*pow(1.-abs(v.y),5.);
     vec2 shift=vec2(fine,grit)*vec2(.009,.051)*(1.-mirror);
     vec3 refl=texture2D(reflectedFloor,screen+shift).rgb;
+    if(p.z>19.)refl=min(refl,vec3(.29,.215,.142));
     color=mix(color,refl,fresnel);
     if(mirror>.5)color=refl*.84;
   }
@@ -185,17 +205,12 @@ void main(){
   if(kind==1){
     vec3 dir=reflect(-v,nn);
     float sheen=pow(max(0.,dot(dir,normalize(vec3(9.3,15.,0.)-p))),10.);
-    color+=base*(.023+.102*pow(1.-abs(dot(v,nn)),3.)+sheen*opened*1.6);
+    color+=base*(.003+.013*pow(1.-abs(dot(v,nn)),3.)+sheen*opened*.68);
   }
-  if(kind==8)color=base*(.55+grit)*light;
-  if(kind==7)color=base*1.55;
+  if(kind==7&&slit(p)>.5)color=vec3(2.4,4.,6.)+sun*75.*(1.-smoothstep(.004,.0053,length(-v-normalize(vec3(.62,1.,0.)))));
   if(kind==2){
-    float power=.009+.62*gallery;
-    if(p.x>14.6&&abs(p.z)<5.45&&p.y<5.7)power=.04+.96*smoothstep(0.,1.,bays.y);
-    if(p.x< -8.1&&abs(p.x+8.2)<.1&&abs(p.z)<1.6)power=.02+.98*smoothstep(0.,1.,bays.x);
-    if(p.z>19.||p.z< -18.1)power=1.;
-    if(abs(p.x)<5.4&&p.y<.3)power=.23+.77*gallery;
-    color=base*3.8*power;
+    float power=p.x>0.?bays.y:bays.x;
+    color=base*3.8*smoothstep(0.,1.,power);
   }
   if(kind==5){
     float receiver=length(p.xz+15.*slope);
@@ -203,11 +218,12 @@ void main(){
     vec2 q=p.xz-15.*slope;
     float r=length(q);
     if(r<3.12){
-      float a=atan(q.y,q.x);
-      float blade=fract(12.*a/6.283185+2.*r+opening);
-      color=vec3(.082,.069,.053)*(.62+blade*.35)*smoothstep(0.,.035,blade);
-      if(r>2.65)color*=.27;
-      if(abs(r-2.82)<.024)color=sun*4.;
+      vec2 relative=q-vec2(2.07*(1.-alignment),0.);
+      float a=atan(relative.y,relative.x);
+      float blade=fract(12.*a/6.283185+2.*length(relative)+opening+.5*alignment);
+      color=(.05+.95*opened)*vec3(.082,.069,.053)*(.62+blade*.35)*smoothstep(0.,.035,blade);
+      if(r>2.96)color*=.27;
+
       if(opening>0.&&iris(q,.005)>.5)color=vec3(2.4,4.,6.)+sun*75.*(1.-smoothstep(.004,.0053,length(-v-normalize(vec3(.62,1.,0.)))));
     }
   }
@@ -215,16 +231,7 @@ void main(){
   float haze=exp(-dist*.026);
   color=mix(vec3(.011,.038,.057)*(.18+.82*opened),color,haze);
   if(opening>.001)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
-  if(p.z>19.){
-    color+=vec3(.008,.021,.036)*(1.-exp(-dist*.07));
-    // Local haze gathers under the two caged overhead fittings.
-    for(int i=0;i<2;i++){
-      vec3 source=vec3(0.,3.02,23.+9.*float(i));
-      vec3 nearPoint=ro-v*clamp(dot(ro-source,v),0.,dist);
-      vec3 delta=(nearPoint-source)*vec3(1.25,1.07,2.);
-      color+=sky*.145*exp(-dot(delta,delta));
-    }
-  }
+  color+=sun*slitHaze(ro,-v,dist);
   gl_FragColor=vec4(color,1.);
 }`;
 
@@ -238,7 +245,7 @@ export const dustVertex = `
   void main(){
     float phase=position.x*23.+position.z*137.;
     p=position;
-    p.y=mod(p.y-seconds*(.025+.015*cos(phase)),15.);
+    p.y=mod(p.y-seconds*(.025+.015*cos(phase)),p.z>19.?3.6:15.);
     p.x+=.22*sin(seconds*.41+phase);
     p.z+=.16*cos(seconds*.37+p.y+phase);
     vec4 eyeSpace=viewMatrix*vec4(p,1.);
@@ -252,7 +259,7 @@ export const dustFragment =
   `
   varying float intensity;
   void main(){
-    float a=shaft(p,1.)+shaft(p,-1.);
+    float a=shaft(p,1.)+shaft(p,-1.)+slit(p);
     float edge=max(0.,1.-2.*length(gl_PointCoord-.5));
     gl_FragColor=vec4(sun*3.8,edge*edge*intensity*a);
   }`;

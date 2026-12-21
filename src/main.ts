@@ -37,6 +37,11 @@ for (const z of [-1.45, 0, 1.45]) {
   cam.lookAt(-14.9, 1.65, 0);
   shadowCams.push(cam);
 }
+// The entrance slit has a separate footprint but the same solar altitude.
+const passageSun = new T.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.01, 18);
+passageSun.position.set(5.6, 10, 21.32);
+passageSun.lookAt(-0.6, 0, 21.32);
+shadowCams.push(passageSun);
 const maps = shadowCams.map(
   () => new T.WebGLRenderTarget(512, 512, { depthTexture: new T.DepthTexture(512, 512) }),
 );
@@ -52,7 +57,7 @@ const uniforms = {
   },
   shadows: { value: maps.map((m) => m.depthTexture) },
   opening: { value: 0 },
-  gallery: { value: 0 },
+  alignment: { value: 0 },
   gate: { value: 0 },
   bays: { value: new T.Vector2() },
   pass: { value: 0 },
@@ -63,8 +68,14 @@ const { hall, architecture, floor, wall, doors } = build(mat);
 const { person, legs } = visitor(mat);
 hall.add(person);
 const dustGeometry = new T.BufferGeometry();
-const motes = new Float32Array(10500 * 3);
+const motes = new Float32Array(5700 * 3);
 for (let i = 0; i < motes.length; i += 3) {
+  if (i < 900) {
+    motes[i] = Math.random() * 4 - 1.6;
+    motes[i + 1] = Math.random() * 3.6;
+    motes[i + 2] = 21.32 + (Math.random() - 0.5) * 0.51;
+    continue;
+  }
   motes[i] = Math.random() * 24 - 12;
   motes[i + 1] = Math.random() * 15;
   motes[i + 2] = Math.random() * 5.4 - 2.7;
@@ -189,11 +200,13 @@ let yaw = 0,
 camera.position.set(0, 1.62, 36);
 let doorTime = 0,
   revealTime = 0,
-  doorGap = 0;
+  doorGap = 0,
+  alignmentTime = 0;
 function arrive(dt: number) {
   if (doorTime === 0 && pos.z < 24.5) sound?.gate();
   if (doorTime > 0 || pos.z < 24.5) doorTime += dt;
   doorGap = 2.04 * T.MathUtils.smootherstep(doorTime, 0.32, 3.55);
+
   uniforms.gate.value = doorGap;
   doors[0]!.position.x = -doorGap;
   doors[1]!.position.x = doorGap;
@@ -210,12 +223,17 @@ function arrive(dt: number) {
   }
   if (revealTime) {
     revealTime += dt;
-    uniforms.opening.value = T.MathUtils.smootherstep(revealTime, 0.65, 6.1);
-    uniforms.gallery.value = T.MathUtils.smootherstep(revealTime, 6.5, 11);
-    // Each bay remains on once discovered, even if you leave the nave.
+    uniforms.opening.value = T.MathUtils.smootherstep(revealTime, 0.85, 5.6);
+    // A sliding stop first sends a narrow shaft onto stone. As the visitor
+    // approaches, it widens and shifts across the stationary silver disc.
+    if (alignmentTime || (revealTime > 5.4 && Math.hypot(pos.x, pos.z) < 7.8)) {
+      alignmentTime += dt;
+      uniforms.alignment.value = T.MathUtils.smootherstep(alignmentTime, 0, 4.4);
+    }
+    // The side optics stay local to the visitor.
     const bays = uniforms.bays.value;
-    if (bays.x > 0 || Math.hypot(pos.x + 10, pos.z) < 5.9) bays.x = Math.min(1, bays.x + dt * 0.54);
-    if (bays.y > 0 || Math.hypot(pos.x - 10, pos.z) < 5.9) bays.y = Math.min(1, bays.y + dt * 0.54);
+    bays.x = T.MathUtils.damp(bays.x, 1 - T.MathUtils.smoothstep(Math.hypot(pos.x + 11, pos.z), 4, 6), 2, dt);
+    bays.y = T.MathUtils.damp(bays.y, 1 - T.MathUtils.smoothstep(Math.hypot(pos.x - 11, pos.z), 4, 6), 2, dt);
   }
 }
 window.onkeydown = (e) => keys.add(e.code);
