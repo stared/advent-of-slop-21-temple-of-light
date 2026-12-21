@@ -52,11 +52,14 @@ const uniforms = {
   },
   shadows: { value: maps.map((m) => m.depthTexture) },
   opening: { value: 0 },
+  gallery: { value: 0 },
+  gate: { value: 0 },
+  bays: { value: new T.Vector2() },
   pass: { value: 0 },
   eye: { value: camera.position },
 };
 const mat = new T.ShaderMaterial({ vertexShader, fragmentShader, uniforms });
-const { hall, architecture, floor, wall } = build(mat);
+const { hall, architecture, floor, wall, doors } = build(mat);
 const { person, legs } = visitor(mat);
 hall.add(person);
 const dustGeometry = new T.BufferGeometry();
@@ -141,9 +144,11 @@ function draw() {
   dust.visible = architecture.visible = floor.visible = wall.visible = false;
   person.visible = true;
   if (!pose.equals(shadowPose)) {
+    doors.forEach((d) => (d.visible = false));
     hall.overrideMaterial = depth;
     shadowCams.forEach((cam, i) => render(hall, cam, maps[i]!));
     hall.overrideMaterial = null;
+    doors.forEach((d) => (d.visible = true));
     shadowPose.copy(pose);
   }
   dust.visible = architecture.visible = true;
@@ -171,20 +176,47 @@ function draw() {
   render(post, flat, null);
 }
 
-let step: (() => void) | undefined;
+let sound: ReturnType<typeof acoustics> | undefined;
 function listen() {
-  if (!step && window.AudioContext) step = acoustics();
+  if (!sound && window.AudioContext) sound = acoustics();
 }
 window.addEventListener('pointerdown', listen, { once: true });
 window.addEventListener('keydown', listen, { once: true });
 const keys = new Set<string>();
-let yaw = -0.306,
-  pitch = 0.257,
+let yaw = 0,
+  pitch = 0.016,
   walk = 0;
-camera.position.set(-4.25, 1.62, 13.55);
-if (camera.aspect < 0.8) {
-  yaw = -0.39;
-  pitch = 0.29;
+camera.position.set(0, 1.62, 36);
+let doorTime = 0,
+  revealTime = 0,
+  doorGap = 0;
+function arrive(dt: number) {
+  if (doorTime === 0 && pos.z < 24.5) sound?.gate();
+  if (doorTime > 0 || pos.z < 24.5) doorTime += dt;
+  doorGap = 2.04 * T.MathUtils.smootherstep(doorTime, 0.32, 3.55);
+  uniforms.gate.value = doorGap;
+  doors[0]!.position.x = -doorGap;
+  doors[1]!.position.x = doorGap;
+  sound?.space(T.MathUtils.smootherstep(23 - pos.z, 0, 6));
+  // Wait for a view into the nave. The player can linger or look back.
+  const facing = (pos.z * Math.cos(yaw) + pos.x * Math.sin(yaw)) * Math.cos(pitch);
+  if (
+    !revealTime &&
+    pos.z < 16.6 &&
+    (facing > 0.5 * Math.hypot(pos.x, pos.z) || Math.hypot(pos.x, pos.z) < 3)
+  ) {
+    sound?.shutter();
+    revealTime = dt;
+  }
+  if (revealTime) {
+    revealTime += dt;
+    uniforms.opening.value = T.MathUtils.smootherstep(revealTime, 0.65, 6.1);
+    uniforms.gallery.value = T.MathUtils.smootherstep(revealTime, 6.5, 11);
+    // Each bay remains on once discovered, even if you leave the nave.
+    const bays = uniforms.bays.value;
+    if (bays.x > 0 || Math.hypot(pos.x + 10, pos.z) < 5.9) bays.x = Math.min(1, bays.x + dt * 0.54);
+    if (bays.y > 0 || Math.hypot(pos.x - 10, pos.z) < 5.9) bays.y = Math.min(1, bays.y + dt * 0.54);
+  }
 }
 window.onkeydown = (e) => keys.add(e.code);
 window.onkeyup = (e) => keys.delete(e.code);
@@ -196,7 +228,10 @@ window.onblur = () => {
 const touches = new Map<number, { x: number; y: number; move: boolean }>();
 const stick = new T.Vector2();
 canvas.onpointerdown = (e) => {
-  if (document.pointerLockElement === canvas) return;
+  if (e.pointerType === 'mouse') {
+    if (e.button === 0 && !document.pointerLockElement) canvas.requestPointerLock?.()?.catch(() => {});
+    return;
+  }
   canvas.setPointerCapture(e.pointerId);
   touches.set(e.pointerId, {
     x: e.clientX,
@@ -204,29 +239,35 @@ canvas.onpointerdown = (e) => {
     move: e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.42,
   });
 };
+document.onmousemove = (e) => {
+  if (document.pointerLockElement !== canvas) return;
+  yaw -= e.movementX * 0.002;
+  pitch = T.MathUtils.clamp(pitch - e.movementY * 0.002, -1.52, 1.52);
+};
+document.onpointerlockchange = () => {
+  if (!document.pointerLockElement) keys.clear();
+  document.body.classList.toggle('aim', document.pointerLockElement === canvas);
+};
 canvas.onpointermove = (e) => {
   const t = touches.get(e.pointerId);
-  if (!t && document.pointerLockElement !== canvas) return;
+  if (!t) return;
   if (t?.move)
     stick
       .set(e.clientX - t.x, e.clientY - t.y)
       .divideScalar(58)
       .clampLength(0, 1);
   else {
-    const factor = e.pointerType === 'mouse' ? 0.0026 : 0.005;
-    yaw -= (t ? e.clientX - t.x : e.movementX) * factor;
-    pitch -= (t ? e.clientY - t.y : e.movementY) * factor;
-    if (t) {
-      t.x = e.clientX;
-      t.y = e.clientY;
-    }
+    yaw -= (e.clientX - t.x) * 0.005;
+    pitch -= (e.clientY - t.y) * 0.005;
+    t.x = e.clientX;
+    t.y = e.clientY;
   }
 };
 canvas.onlostpointercapture = (e) => {
   if (touches.get(e.pointerId)?.move) stick.set(0, 0);
   touches.delete(e.pointerId);
 };
-canvas.ondblclick = () => canvas.requestPointerLock?.()?.catch(() => {});
+
 const velocity = new T.Vector3();
 const pos = camera.position;
 function move(dt: number) {
@@ -240,7 +281,7 @@ function move(dt: number) {
   );
   target
     .clampLength(0, 1)
-    .multiplyScalar(key('ShiftLeft') ? 4.7 : 2.68)
+    .multiplyScalar(key('ShiftLeft') ? 3.95 : 2.08)
     .applyAxisAngle(new T.Vector3(0, 1, 0), yaw);
   velocity.lerp(target, 1 - Math.exp(-11 * dt));
   const x0 = pos.x,
@@ -251,7 +292,9 @@ function move(dt: number) {
     if (
       Math.abs(pos.x) > 14.53 ||
       pos.z < -17.87 ||
-      pos.z > 17.92 ||
+      pos.z > 38.38 ||
+      (pos.z > 17.9 && Math.abs(pos.x) > 1.57) ||
+      (Math.abs(pos.z - 19.55) < 0.63 && Math.abs(pos.x) + 0.32 > doorGap) ||
       obstacles.some(([x, z, w, d]) => Math.abs(pos.x - x) < w + 0.32 && Math.abs(pos.z - z) < d + 0.32)
     )
       pos[axis] = was;
@@ -259,7 +302,7 @@ function move(dt: number) {
   const distance = Math.hypot(pos.x - x0, pos.z - z0);
   const lastStep = Math.floor(walk / (Math.PI * 2));
   walk += distance * 7.8;
-  if (lastStep !== Math.floor(walk / (Math.PI * 2))) step?.();
+  if (lastStep !== Math.floor(walk / (Math.PI * 2))) sound?.step();
   pos.y = 1.62 + 0.006 * Math.sin(walk) * velocity.length();
   camera.rotation.set(pitch, yaw, 0, 'YXZ');
   person.position.set(pos.x, 0, pos.z);
@@ -273,7 +316,7 @@ renderer.setAnimationLoop((time) => {
   dustUniforms.seconds.value = (time - start) * 0.001;
   const dt = Math.min(0.05, (time - previous) * 0.001);
   previous = time;
-  uniforms.opening.value = T.MathUtils.smootherstep((time - start) * 0.001, 1, 5);
   move(dt);
+  arrive(dt);
   draw();
 });

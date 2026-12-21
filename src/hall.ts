@@ -44,7 +44,50 @@ const tau = 2 * Math.PI;
 export function build(mat: T.Material) {
   const hall = new T.Scene();
   box(0, 15.1, 0, 30, 0.2, 38, basalt, 5);
-  box(0, 7.5, 19.1, 30, 15, 0.2);
+  // A low service passage, sunk through the thick south wall.
+  box(0, 9.3, 19.5, 30, 11.4, 1);
+  box(0, 3.8, 29, 5.6, 0.4, 20, basalt);
+  box(0, 1.8, 39, 5.6, 3.6, 0.35, basalt);
+  for (const s of [-1, 1]) {
+    box(s * 8.46, 1.8, 19.5, 13.08, 3.6, 1);
+    box(s * 2.7, 1.8, 29, 0.4, 3.6, 20);
+    box(s * 2.37, 0.19, 29, 0.26, 0.38, 20, basalt);
+    box(s * 2.24, 0.39, 29, 0.06, 0.025, 20, bronze, 1);
+    box(s * 1.25, 0.004, 29, 0.03, 0.008, 20, bronze, 1);
+    // Cable runs with ferrules under each lintel.
+    for (let i = 0; i < 4; i++) {
+      const x = s * (1.17 + 0.162 * i);
+      add(
+        new T.CylinderGeometry(0.067, 0.067, 19, 16).rotateX(Math.PI / 2),
+        x,
+        3.38,
+        29.45,
+        i === 1 ? bronze : iron,
+        1,
+      );
+      for (let z = 20; z < 39; z += 3)
+        add(new T.CylinderGeometry(0.08, 0.08, 0.105, 16).rotateX(Math.PI / 2), x, 3.38, z, basalt, 1);
+    }
+    for (let z = 20; z < 39; z += 3) {
+      box(s * 2.31, 1.55, z, 0.42, 3.1, 0.55, basalt);
+      box(s * 2.1, 1.45, z, 0.04, 2.9, 0.27, iron, 1);
+      box(s * 2.07, 1.45, z, 0.034, 2.9, 0.032, bronze, 1);
+      box(s * 1.85, 2.92, z, 0.9, 0.42, 0.55, basalt, 0, (-s * Math.PI) / 4);
+      box(s * 2.1, 0.32, z, 0.32, 0.64, 0.65, iron, 1);
+      for (const y of [0.14, 0.27, 0.4, 0.53]) box(s * 1.932, y, z, 0.027, 0.039, 0.41, warm, 7);
+      box(s * 2.48, 1.8, z + 1.5, 0.05, 2.73, 1.72, basalt);
+      for (let j = -5; j <= 5; j++) box(s * 2.416, 1.8, z + 1.5 + j * 0.14, 0.12, 2.68, 0.04, iron, 1);
+    }
+  }
+  for (let z = 20; z < 39; z += 3) {
+    box(0, 3.37, z, 5, 0.46, 0.56, basalt);
+    box(0, 3.13, z, 3.5, 0.025, 0.11, iron, 1);
+    if (z === 23 || z === 32) {
+      box(0, 3.09, z, 1.3, 0.09, 0.29, iron, 1);
+      box(0, 3.04, z, 1.15, 0.016, 0.105, cold, 7);
+      for (let i = -5; i <= 5; i++) box(i * 0.102, 3.02, z, 0.017, 0.024, 0.165, iron, 1);
+    }
+  }
   for (const s of [-1, 1]) {
     box(15.1 * s, 7.5, 0, 0.2, 15, 38);
     for (const z of [-17, -12, -6.95, 6.95, 12, 17]) {
@@ -111,6 +154,7 @@ export function build(mat: T.Material) {
     );
   }
   for (let i = -24; i <= 24; i++) {
+    if (Math.abs(i) < 5) continue;
     const h = 10 - 4 * Math.cos(i * 0.32);
     box(i * 0.54, h / 2, 18.64, 0.42, h, 0.7, basalt);
     box(i * 0.54, h / 2, 18.245, 0.108, h - 0.4, 0.04, warm, 2);
@@ -168,12 +212,47 @@ export function build(mat: T.Material) {
   const architecture = batch(mat);
   hall.add(architecture);
   box(0, -0.11, 0, 30, 0.22, 38, 0x676863, 3);
+  box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
   const floor = batch(mat);
   box(0, 7.5, -19.1, 30, 15, 0.2);
   add(new T.CircleGeometry(4.59, 192), 0, 5.45, -18.61, 0xffffff, 4);
   const wall = batch(mat);
   hall.add(floor, wall);
-  return { hall, architecture, floor, wall };
+  const doors = [-1, 1].map((s) => {
+    box(s * 0.972, 1.8, 19.49, 1.94, 3.6, 0.31, iron, 8);
+    for (let i = 0; i < 10; i++) box(s * (0.19 + i * 0.18), 1.8, 19.665, 0.042, 3.59, 0.04, basalt, 1);
+    box(s * 0.065, 1.8, 19.68, 0.075, 3.6, 0.07, bronze, 1);
+    box(s * 0.013, 1.8, 19.714, 0.015, 3.6, 0.01, warm, 7);
+    for (const [r, w, z, c, k] of [
+      [1.36, 0.1, 19.72, iron, 1],
+      [1.29, 0.018, 19.73, bronze, 1],
+      [1.09, 0.22, 19.74, bronze, 1],
+      [1.05, 0.145, 19.75, iron, 1],
+      [0.96, 0.053, 19.76, warm, 2],
+      [0.86, 0.84, 19.77, basalt, 8],
+      [0.31, 0.04, 19.78, bronze, 1],
+    ] as const) {
+      add(new T.RingGeometry(r - w, r, 96, 1, (-s * Math.PI) / 2 + 0.011, Math.PI - 0.022), 0, 1.71, z, c, k);
+    }
+    for (let i = 0; i < 31; i++) {
+      const a = (s * (i + 0.5) * Math.PI) / 31;
+      box(
+        1.175 * Math.sin(a),
+        1.71 + 1.175 * Math.cos(a),
+        19.75,
+        0.024,
+        i % 5 ? 0.046 : 0.14,
+        0.04,
+        bronze,
+        1,
+        -a,
+      );
+    }
+    const leaf = batch(mat);
+    hall.add(leaf);
+    return leaf;
+  });
+  return { hall, architecture, floor, wall, doors };
 }
 
 export function visitor(mat: T.Material) {

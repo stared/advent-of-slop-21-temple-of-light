@@ -30,10 +30,19 @@
       }
       canvas {
         display: block;
-        cursor: grab;
+        cursor: crosshair;
       }
-      canvas:active {
-        cursor: grabbing;
+      .aim::after {
+        content: '';
+        pointer-events: none;
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #fffc;
+        box-shadow: 0 0 2px 1px #0009;
       }
       advent-badge {
         display: none;

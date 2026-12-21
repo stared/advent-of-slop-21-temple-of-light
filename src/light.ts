@@ -17,7 +17,8 @@ uniform mat4 projectionMatrix;
 uniform sampler2D grain, reflectedFloor, reflectedWall;
 uniform mat4 shadowVP[5];
 uniform sampler2D shadows[5];
-uniform float opening;
+uniform float opening, gallery, gate;
+uniform vec2 bays;
 uniform int pass;
 uniform vec3 eye;
 const vec2 slope=vec2(.62,0.);
@@ -133,16 +134,35 @@ void main(){
                   +lamp(vec3(-9.3,14.7,0.),nn,v,5.)*1.25);
   light+=sky*opened*lamp(vec3(9.3,15.,0.),nn,v,9.)*1.5;
   float side=sign(p.x);
-  light+=sky*lamp(vec3(side*13.8,9.,p.z),nn,v,3.)*.37;
-  light+=sun*lamp(vec3(p.x,4.,17.65),nn,v,3.)*.7;
-  light+=sky*lamp(vec3(side*7.,5.,-17.),nn,v,5.)*.47;
-  light+=sky*lamp(vec3(12.,2.8,clamp(p.z,-5.,5.)),nn,v,1.)*.6;
+  light+=(.04+.96*gallery)*sky*lamp(vec3(side*13.8,9.,p.z),nn,v,3.)*.37;
+  light+=(.03+.97*gallery)*sun*lamp(vec3(p.x,4.,17.65),nn,v,3.)*.7;
+  light+=(.03+.97*gallery)*sky*lamp(vec3(side*7.,5.,-17.),nn,v,5.)*.47;
+  light+=(.03+.97*bays.y)*sky*lamp(vec3(12.,2.8,clamp(p.z,-5.,5.)),nn,v,1.)*.6;
   vec2 radial=p.xy-vec2(0.,5.45);
   light+=sun*lamp(vec3(normalize(radial)*4.85+vec2(0.,5.45),-18.),nn,v,.8)*1.3;
   float z=abs(p.z)>12.?15.:9.;
   light+=sun*lamp(vec3(side*5.15,.42,sign(p.z)*z),nn,v,.4)*1.46;
   light*=occ;
-  if(p.x< -8.21)light+=vec3(projector(-1.45,shadowVP[2],shadows[2],nn),
+  if(p.z>18.99){
+    // Recessed lamps at each portal graze the rough formwork and wet floor.
+    float station=20.+3.*clamp(floor((p.z-18.5)/3.),0.,6.);
+    float contact=smoothstep(.02,.42,min(2.54-abs(p.x),3.64-p.y));
+    light=sky*.033+sky*(lamp(vec3(0.,2.97,23.),nn,v,.7)+lamp(vec3(0.,2.97,32.),nn,v,.7))*2.4;
+    light+=sun*lamp(vec3(side*1.84,.34,station),nn,v,.32)*1.6;
+    vec2 center=vec2(side*gate,1.71);
+    light+=sun*lamp(vec3(normalize(p.xy-center)*.96+center,19.99),nn,v,.28)*1.55;
+    // The damp aggregate catches a fine grazing glint between the fixtures.
+    float scratches=noise(vec2(uv.x*145.,uv.y*6.));
+    base*=1.+scratches*.16+noise(uv*16.)*.2;
+    if(kind==1||kind==8)base*=.69+.38*noise(uv*3.);
+    light*=.26+.74*contact;
+    if(kind==3){
+      float wet=smoothstep(-.095,.06,noise(p.xz*vec2(2.2,5.1))*.28+coarse);
+      base*=.88-.49*wet;
+      grit*=1.8-1.6*wet;
+    }
+  }
+  if(p.x< -8.21)light+=smoothstep(0.,1.,bays.x)*vec3(projector(-1.45,shadowVP[2],shadows[2],nn),
     projector(0.,shadowVP[3],shadows[3],nn),projector(1.45,shadowVP[4],shadows[4],nn))*1.85;
   vec3 l=normalize(vec3(.62,1.,0.));
   float incoming=shaft(p,1.)*max(0.,dot(nn,l));
@@ -167,7 +187,16 @@ void main(){
     float sheen=pow(max(0.,dot(dir,normalize(vec3(9.3,15.,0.)-p))),10.);
     color+=base*(.023+.102*pow(1.-abs(dot(v,nn)),3.)+sheen*opened*1.6);
   }
-  if(kind==2)color=base*3.8;
+  if(kind==8)color=base*(.55+grit)*light;
+  if(kind==7)color=base*1.55;
+  if(kind==2){
+    float power=.009+.62*gallery;
+    if(p.x>14.6&&abs(p.z)<5.45&&p.y<5.7)power=.04+.96*smoothstep(0.,1.,bays.y);
+    if(p.x< -8.1&&abs(p.x+8.2)<.1&&abs(p.z)<1.6)power=.02+.98*smoothstep(0.,1.,bays.x);
+    if(p.z>19.||p.z< -18.1)power=1.;
+    if(abs(p.x)<5.4&&p.y<.3)power=.23+.77*gallery;
+    color=base*3.8*power;
+  }
   if(kind==5){
     float receiver=length(p.xz+15.*slope);
     if(receiver<1.38)color=vec3(.77,.74,.66)*light;
@@ -186,6 +215,16 @@ void main(){
   float haze=exp(-dist*.026);
   color=mix(vec3(.011,.038,.057)*(.18+.82*opened),color,haze);
   if(opening>.001)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
+  if(p.z>19.){
+    color+=vec3(.008,.021,.036)*(1.-exp(-dist*.07));
+    // Local haze gathers under the two caged overhead fittings.
+    for(int i=0;i<2;i++){
+      vec3 source=vec3(0.,3.02,23.+9.*float(i));
+      vec3 nearPoint=ro-v*clamp(dot(ro-source,v),0.,dist);
+      vec3 delta=(nearPoint-source)*vec3(1.25,1.07,2.);
+      color+=sky*.145*exp(-dot(delta,delta));
+    }
+  }
   gl_FragColor=vec4(color,1.);
 }`;
 
