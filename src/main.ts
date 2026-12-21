@@ -1,3 +1,5 @@
+import { circulation } from './air';
+import { solarShadows, directions } from './sun';
 import * as T from 'three';
 import { build, visitor, obstacles } from './hall';
 import { acoustics } from './sound';
@@ -25,27 +27,21 @@ grain.minFilter = T.LinearMipmapLinearFilter;
 grain.generateMipmaps = true;
 grain.needsUpdate = true;
 const shadowCams: T.Camera[] = [];
-for (const s of [1, -1]) {
-  const cam = new T.OrthographicCamera(-3, 3, 3, -3, 0.01, 44);
-  cam.position.set(12.4, 20 * s, 0);
-  cam.lookAt(0, 0, 0);
-  shadowCams.push(cam);
-}
 for (const z of [-1.45, 0, 1.45]) {
   const cam = new T.PerspectiveCamera(70, 1, 0.08, 12);
   cam.position.set(-8.2, 1.32, z);
   cam.lookAt(-14.9, 1.65, 0);
   shadowCams.push(cam);
 }
-// The entrance slit has a separate footprint but the same solar altitude.
-const passageSun = new T.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.01, 18);
-passageSun.position.set(5.6, 10, 21.32);
-passageSun.lookAt(-0.6, 0, 21.32);
-shadowCams.push(passageSun);
 const maps = shadowCams.map(
   () => new T.WebGLRenderTarget(512, 512, { depthTexture: new T.DepthTexture(512, 512) }),
 );
+const air = circulation();
 const uniforms = {
+  slopes: { value: directions },
+  solarDepth: { value: null as T.DepthTexture | null },
+  cloud: { value: air.texture },
+  seconds: { value: 0 },
   grain: { value: grain },
   reflectedFloor: { value: null as T.Texture | null },
   reflectedWall: { value: null as T.Texture | null },
@@ -67,6 +63,8 @@ const mat = new T.ShaderMaterial({ vertexShader, fragmentShader, uniforms });
 const { hall, architecture, floor, wall, doors } = build(mat);
 const { person, legs } = visitor(mat);
 hall.add(person);
+const solar = solarShadows(person);
+uniforms.solarDepth.value = solar.depth;
 const dustGeometry = new T.BufferGeometry();
 const motes = new Float32Array(5700 * 3);
 for (let i = 0; i < motes.length; i += 3) {
@@ -76,12 +74,12 @@ for (let i = 0; i < motes.length; i += 3) {
     motes[i + 2] = 21.32 + (Math.random() - 0.5) * 0.51;
     continue;
   }
-  motes[i] = Math.random() * 24 - 12;
+  motes[i] = Math.random() * 25 - 12;
   motes[i + 1] = Math.random() * 15;
-  motes[i + 2] = Math.random() * 5.4 - 2.7;
+  motes[i + 2] = Math.random() * 5.4 - 10.2;
 }
 dustGeometry.setAttribute('position', new T.BufferAttribute(motes, 3));
-const dustUniforms = { ...uniforms, seconds: { value: 0 }, pixelHeight: { value: 0 } };
+const dustUniforms = { ...uniforms, pixelHeight: { value: 0 } };
 const dust = new T.Points(
   dustGeometry,
   new T.ShaderMaterial({
@@ -124,7 +122,7 @@ function resize() {
   renderer.setPixelRatio(scale);
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = w / h;
-  camera.fov = Math.max(63, Math.min(85, 82 - 15 * camera.aspect));
+  camera.fov = Math.max(78, Math.min(120, (2 * Math.atan(0.84 / camera.aspect) * 180) / Math.PI));
   camera.updateProjectionMatrix();
   frame.setSize(w, h);
   cornerView.setSize(Math.ceil(w * 0.36), Math.ceil(h * 0.36));
@@ -134,7 +132,7 @@ function resize() {
 resize();
 window.addEventListener('resize', resize);
 function render(scene: T.Object3D, cam: T.Camera, to: T.WebGLRenderTarget | null) {
-  dustUniforms.pixelHeight.value = to?.height ?? 0;
+  dustUniforms.pixelHeight.value = (to?.height ?? 0) * 0.7 * camera.projectionMatrix.elements[5]!;
   renderer.setRenderTarget(to);
   renderer.render(scene, cam);
 }
@@ -156,6 +154,7 @@ function draw() {
   person.visible = true;
   if (!pose.equals(shadowPose)) {
     doors.forEach((d) => (d.visible = false));
+    solar.update(renderer);
     hall.overrideMaterial = depth;
     shadowCams.forEach((cam, i) => render(hall, cam, maps[i]!));
     hall.overrideMaterial = null;
@@ -189,13 +188,13 @@ function draw() {
 
 let sound: ReturnType<typeof acoustics> | undefined;
 function listen() {
-  if (!sound && window.AudioContext) sound = acoustics();
+  if (!sound && window.AudioContext) sound = acoustics(camera);
 }
 window.addEventListener('pointerdown', listen, { once: true });
 window.addEventListener('keydown', listen, { once: true });
 const keys = new Set<string>();
 let yaw = 0,
-  pitch = 0.016,
+  pitch = 0.26,
   walk = 0;
 camera.position.set(0, 1.62, 36);
 let doorTime = 0,
@@ -203,32 +202,35 @@ let doorTime = 0,
   doorGap = 0,
   alignmentTime = 0;
 function arrive(dt: number) {
-  if (doorTime === 0 && pos.z < 24.5) sound?.gate();
-  if (doorTime > 0 || pos.z < 24.5) doorTime += dt;
-  doorGap = 2.04 * T.MathUtils.smootherstep(doorTime, 0.32, 3.55);
+  if (doorTime === 0 && pos.z < 24.5) sound?.release();
+  if (doorTime > 0 || pos.z < 24.5) {
+    if (doorTime < 3.18 && doorTime + dt >= 3.18) sound?.settle();
+    doorTime += dt;
+  }
+  doorGap = 2.04 * T.MathUtils.smootherstep(doorTime, 0.32, 3.18);
 
   uniforms.gate.value = doorGap;
   doors[0]!.position.x = -doorGap;
   doors[1]!.position.x = doorGap;
-  sound?.space(T.MathUtils.smootherstep(23 - pos.z, 0, 6));
+  sound?.listen();
   // Wait for a view into the nave. The player can linger or look back.
-  const facing = (pos.z * Math.cos(yaw) + pos.x * Math.sin(yaw)) * Math.cos(pitch);
+  const facing = ((pos.z + 7.5) * Math.cos(yaw) + pos.x * Math.sin(yaw)) * Math.cos(pitch);
   if (
     !revealTime &&
-    pos.z < 16.6 &&
-    (facing > 0.5 * Math.hypot(pos.x, pos.z) || Math.hypot(pos.x, pos.z) < 3)
+    pos.z < 18.7 &&
+    (facing > 0.5 * Math.hypot(pos.x, pos.z + 7.5) || Math.hypot(pos.x, pos.z + 7.5) < 3)
   ) {
-    sound?.shutter();
     revealTime = dt;
   }
   if (revealTime) {
+    if (revealTime < 0.85 && revealTime + dt >= 0.85) sound?.shutter();
     revealTime += dt;
-    uniforms.opening.value = T.MathUtils.smootherstep(revealTime, 0.85, 5.6);
-    // A sliding stop first sends a narrow shaft onto stone. As the visitor
+    uniforms.opening.value = T.MathUtils.smootherstep(revealTime, 0.85, 3.65);
+    // A sliding stop first sends a narrow shaft onto the edge of the bath. As the visitor
     // approaches, it widens and shifts across the stationary silver disc.
-    if (alignmentTime || (revealTime > 5.4 && Math.hypot(pos.x, pos.z) < 7.8)) {
+    if (alignmentTime || (revealTime > 4.25 && Math.hypot(pos.x, pos.z + 7.5) < 20.25)) {
       alignmentTime += dt;
-      uniforms.alignment.value = T.MathUtils.smootherstep(alignmentTime, 0, 4.4);
+      uniforms.alignment.value = T.MathUtils.smootherstep(alignmentTime, 0, 3.25);
     }
     // The side optics stay local to the visitor.
     const bays = uniforms.bays.value;
@@ -318,9 +320,7 @@ function move(dt: number) {
       pos[axis] = was;
   }
   const distance = Math.hypot(pos.x - x0, pos.z - z0);
-  const lastStep = Math.floor(walk / (Math.PI * 2));
   walk += distance * 7.8;
-  if (lastStep !== Math.floor(walk / (Math.PI * 2))) sound?.step();
   pos.y = 1.62 + 0.006 * Math.sin(walk) * velocity.length();
   camera.rotation.set(pitch, yaw, 0, 'YXZ');
   person.position.set(pos.x, 0, pos.z);
@@ -334,6 +334,7 @@ renderer.setAnimationLoop((time) => {
   dustUniforms.seconds.value = (time - start) * 0.001;
   const dt = Math.min(0.05, (time - previous) * 0.001);
   previous = time;
+  air.update(dt);
   move(dt);
   arrive(dt);
   draw();

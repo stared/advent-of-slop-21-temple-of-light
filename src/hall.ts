@@ -6,7 +6,7 @@ const concrete = 0x9a9386,
   basalt = 0x41444a,
   bronze = 0xbc8040,
   iron = 0x323336;
-const cold = 0x85e2ff;
+const diffuser = 0xfff3dd;
 const parts: T.BufferGeometry[] = [];
 function add(g: T.BufferGeometry, x: number, y: number, z: number, c: number, kind = 0) {
   const geo = g.index ? g.toNonIndexed() : g;
@@ -39,7 +39,7 @@ function batch(mat: T.Material) {
   parts.length = 0;
   return mesh;
 }
-const tau = 2 * Math.PI;
+
 export function build(mat: T.Material) {
   const hall = new T.Scene();
   box(0, 15.1, 0, 30, 0.2, 38, basalt, 5);
@@ -51,21 +51,25 @@ export function build(mat: T.Material) {
     box(s * 8.46, 1.8, 19.5, 13.08, 3.6, 1);
     box(s * 2.7, 1.8, 29, 0.4, 3.6, 20);
     box(s * 2.37, 0.19, 29, 0.26, 0.38, 20, basalt);
-    for (let z = 20; z < 39; z += 3) {
-      box(s * 2.31, 1.55, z, 0.42, 3.1, 0.55, basalt);
-      box(s * 2.1, 1.45, z, 0.04, 2.9, 0.27, iron, 1);
-
-      box(s * 1.85, 2.92, z, 0.9, 0.42, 0.55, basalt, 0, (-s * Math.PI) / 4);
+    for (const z of [20, 27, 34, 38]) {
+      box(s * 2.39, 1.8, z, 0.22, 3.6, 0.41, basalt);
+      box(s * 2.27, 1.8, z, 0.04, 3.6, 0.19, iron, 1);
     }
-  }
-  for (let z = 20; z < 39; z += 3) {
-    box(0, 3.37, z, 5, 0.46, 0.56, basalt);
-    box(0, 3.13, z, 3.5, 0.025, 0.11, iron, 1);
-  }
-  for (const s of [-1, 1]) {
+    // Long edges of the shallow evaporation channels.
+    for (const end of [-1, 1]) {
+      const x = (end < 0 ? 2.96 : 4.75) * s,
+        z = end * 8.5;
+      for (const q of [-1, 1]) {
+        box(x + q * 1.14, 0.074, z, 0.12, 0.15, 12.32, basalt);
+        box(x + q * 1.14, 0.15, z, 0.048, 0.009, 12.32, bronze, 1);
+        box(x, 0.074, z + q * 6.1, 2.2, 0.15, 0.12, basalt);
+      }
+      obstacles.push([x, z, 1.2, 6.16]);
+    }
     box(15.1 * s, 7.5, 0, 0.2, 15, 38);
-    for (const z of [-17, -12, -6.95, 6.95, 12, 17]) {
-      const x = 7 * s;
+    for (const z of [-16, 8, 13, 17]) {
+      if (s < 0 && z === -16) continue;
+      const x = 10.7 * s;
       obstacles.push([x, z, 1.05, 1.12]);
       box(x, 7.5, z, 1.76, 15, 1.9);
       for (const f of [-1, 1]) {
@@ -77,13 +81,16 @@ export function build(mat: T.Material) {
         box(x, y, z, 2.1, 0.45, 2.24, basalt);
         box(x, y + 0.21, z, 2.12, 0.025, 2.26, bronze, 1);
       }
-      if (s === 1) {
+      if (s === 1 && z < 0) {
         box(0, 14.54, z, 30, 0.9, 1, basalt);
         box(0, 14.06, z, 30, 0.08, 0.32, iron, 1);
       }
       box(13.9 * s, 7.5, z, 2.2, 15, 1);
       obstacles.push([13.9 * s, z, 1.1, 0.5]);
     }
+    // Cool air returns through louvres above the gallery.
+    box(s * 14.96, 14.32, 0, 0.12, 0.76, 38, 0x141619);
+    for (let i = 0; i < 5; i++) box(s * 14.85, 14.03 + 0.14 * i, 0, 0.15, 0.042, 38, iron, 1, s * 0.42);
     // A maintenance gallery runs around the outer walls.
     box(s * 13.85, 5.9, 0, 2.3, 0.24, 38, basalt);
     for (let i = -18; i <= 18; i += 2) box(s * 12.76, 6.53, i, 0.055, 1.05, 0.055, iron, 1);
@@ -91,15 +98,27 @@ export function build(mat: T.Material) {
     for (let i = -18; i <= 18; i += 3) {
       box(s * 14.77, 10.5, i, 0.45, 9, 0.33, basalt);
     }
-    for (let i = 0; i < 5; i++) {
-      const x = s * (6.4 + i * 1.8);
-      box(x, 7.5, -18.48, 0.88, 15, 0.96, basalt);
-    }
   }
-  // A single unlit turned rim. Its surface catches the diffuse solar return.
-  ring(0, 5.45, -18.59, 4.76, 0.18, bronze);
-  ring(0, 5.45, -18.58, 4.74, 0.13, iron);
-  add(new T.TorusGeometry(4.77, 0.035, 8, 192), 0, 5.45, -18.61, bronze, 1);
+  // The illuminated west face is solid, vertically fluted limestone.
+  // Its interrupted footprint is intentionally unlike the eastern sky opening.
+  box(-7.74, 7.5, -7.5, 1.14, 15, 7.5, 0x89796a);
+  obstacles.push([-7.6, -7.5, 0.87, 3.75]);
+  for (let i = -8; i <= 8; i++) {
+    const z = -7.5 + i * 0.42;
+    const relief = 0.1 + 0.14 * (0.5 + 0.5 * Math.cos(i * 0.78));
+    box(-7.17 + relief / 2, 7.5, z, relief, 15, 0.381, 0x9a8b7b);
+  }
+  for (const y of [0.29, 0.74, 1.04]) {
+    const depth = 1.38 - 0.63 * y;
+    box(-7.5 + depth / 2, y, -7.5, depth, 0.52, 7.69, 0x75695c);
+    obstacles.push([-7.5 + depth / 2, -7.5, depth / 2, 3.845]);
+  }
+  for (const z of [-11.2, -3.8]) box(-7, 7.5, z, 0.44, 15, 0.11, bronze, 1);
+  // The wall mirror is tucked behind the illuminated limestone.
+  ring(-10.56, 3.8, -18.59, 3.42, 0.18, bronze);
+  ring(-10.56, 3.8, -18.58, 3.39, 0.12, iron);
+  add(new T.TorusGeometry(3.42, 0.035, 8, 192), -10.56, 3.8, -18.61, bronze, 1);
+  for (let i = -6; i <= 12; i++) box(i * 1.1, 7.5, -18.75, 0.28, 15, 0.51, basalt);
   // Shadow theatre. Three small sources share one patch of lime plaster.
   box(-14.96, 2.6, 0, 0.12, 5.2, 10.4, 0xe9e5d8);
   box(-8, 2.4, 0, 0.36, 4.8, 5.6, basalt);
@@ -108,36 +127,36 @@ export function build(mat: T.Material) {
     const z = i * 1.45;
     box(-8.19, 1.32, z, 0.035, 0.15, 0.15, [0xff2911, 0x24ff51, 0x295aff][i + 1]!, 2);
   }
-  // Offset banks of brass fins in front of a luminous wall.
-  box(14.86, 2.84, 0, 0.24, 5.6, 10.8, cold, 2);
-  for (const x of [13.95, 11.55]) {
-    for (let i = -25; i <= 25; i++) box(x, 2.9, i * 0.214, 0.095, 5.8, 0.127, bronze, 1);
+  // A luminous diffuser behind two crossed sheets. Sheet intersections
+  // are evaluated along view rays in the shader. Walk between their frames.
+  box(13.3, 2.84, 0, 0.24, 5.6, 10.8, diffuser, 2);
+  obstacles.push([13.3, 0, 0.12, 5.4]);
+  for (const x of [13.01, 11.55]) {
     obstacles.push([x, 0, 0.055, 5.42]);
     for (const y of [0.08, 5.72]) box(x, y, 0, 0.3, 0.16, 10.85, iron, 1);
+    for (let i = -3; i <= 3; i += 2) {
+      box(x, 2.9, i * 1.8, 0.11, 5.8, 0.047, bronze, 1);
+      box(x - 0.057, 2.9, i * 1.8, 0.01, 5.8, 0.02, iron, 1);
+    }
+  }
+  for (const z of [-5.4, 5.4]) {
+    box(13.23, 2.88, z, 0.47, 5.76, 0.11, basalt);
+    obstacles.push([13.23, z, 0.24, 0.055]);
+  }
+  // Circular polymer panes held under diametral compression.
+  for (const z of [-3.6, 0, 3.6]) {
+    add(new T.TorusGeometry(1.63, 0.036, 10, 160).rotateY(Math.PI / 2), 12.78, 2.9, z, bronze, 1);
+    for (const sign of [-1, 1]) {
+      box(12.78, 2.9 + sign * 2.22, z, 0.22, 1.3, 0.24, iron, 1);
+      box(12.78, 2.9 + sign * 1.56, z, 0.26, 0.12, 0.28, bronze, 1);
+    }
+    obstacles.push([12.78, z, 0.13, 1.69]);
   }
   // A silvered glass disc with fine brass joints, flush with the walking surface.
-  ring(0, 0.002, 0, 1.235, 0.035, bronze, 1, true);
-  for (let i = 0; i < 3; i++)
-    add(new T.BoxGeometry(0.012, 0.003, 2.4).rotateY((i * Math.PI) / 3), 0, 0.002, 0, bronze, 1);
   // Ceiling coffers give the floor reflection a visible parallax cue.
   for (let i = -4; i <= 4; i++) box(i * 1.1, 14.84, 0, 0.14, 0.32, 37.9, concrete);
   for (const r of [3.04, 3.16]) {
-    add(new T.TorusGeometry(r, 0.052, 10, 160).rotateX(-Math.PI / 2), 9.3, 14.946, 0, bronze, 1);
-  }
-  // A pale ceiling insert on the specular return, clear of the gallery.
-  for (const r of [1.4, 1.52, 1.89]) {
-    add(new T.TorusGeometry(r, 0.046, 8, 128).rotateX(-Math.PI / 2), -9.3, 14.95, 0, bronze, 1);
-  }
-  for (let i = 0; i < 48; i++) {
-    const a = (tau * i) / 48;
-    add(
-      new T.BoxGeometry(0.045, 0.07, i % 4 ? 0.12 : 0.29).rotateY(a),
-      -9.3 + 1.7 * Math.sin(a),
-      14.96,
-      1.7 * Math.cos(a),
-      bronze,
-      1,
-    );
+    add(new T.TorusGeometry(r, 0.052, 10, 160).rotateX(-Math.PI / 2), 9.3, 14.946, -7.5, bronze, 1);
   }
   const architecture = batch(mat);
   hall.add(architecture);
@@ -145,7 +164,7 @@ export function build(mat: T.Material) {
   box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
   const floor = batch(mat);
   box(0, 7.5, -19.1, 30, 15, 0.2);
-  add(new T.CircleGeometry(4.59, 192), 0, 5.45, -18.61, 0xffffff, 4);
+  add(new T.CircleGeometry(3.27, 192), -10.56, 3.8, -18.61, 0xffffff, 4);
   const wall = batch(mat);
   hall.add(floor, wall);
   const doors = [-1, 1].map((s) => {
@@ -176,7 +195,8 @@ export function visitor(mat: T.Material) {
   person.add(batch(mat));
   const legs = [-1, 1].map((s) => {
     box(s * 0.105, -0.32, 0, 0.145, 0.63, 0.162, iron, 6);
-    box(s * 0.105, -0.625, -0.042, 0.16, 0.11, 0.26, basalt, 6);
+    box(s * 0.105, -0.625, -0.026, 0.16, 0.11, 0.195, basalt, 6);
+    add(new T.CylinderGeometry(0.072, 0.08, 0.105, 16), s * 0.105, -0.625, -0.12, basalt, 6);
     const leg = batch(mat);
     leg.position.y = 0.69;
     person.add(leg);
