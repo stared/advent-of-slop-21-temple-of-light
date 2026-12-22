@@ -121,7 +121,7 @@ float slitHaze(vec3 o,vec3 d,float distanceToSurface){
   return .011*lit*(far-near)*exp(-.03*near);
 }
 `;
-export const fragmentShader =
+const rays =
   optics +
   `
 // Limit the scattering integral to the exact chord through each
@@ -154,6 +154,48 @@ float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
   float phase=(1.-g*g)/pow(1.+g*g-2.*g*cosine,1.5);
   return sum*3.3*(.91+.09*phase);
 }
+float bathCentre(vec2 r){
+  return r.y<0.?2.96:4.75;
+}
+vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
+  float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+  vec3 color=vec3(0.);
+  float liquid=0.,steam=0.;
+  for(int i=0;i<16;i++){
+    vec3 x=ro-v*((float(i)+jitter)*.0625*dist);
+    float water=fog(x);
+    liquid+=water;
+    if(water>.01&&x.y<4.){
+      vec2 parcel=x.xy+vec2(.38*x.z,-.24*seconds+.35*x.z);
+      float billow=noise(parcel*1.22)+noise(parcel*3.1)*.52;
+      float distanceToBath=length(max(abs(abs(x.xz)-vec2(bathCentre(x.xz),8.5))-vec2(1.1,6.1),vec2(0.)));
+      steam+=water*exp(-1.4*x.y-1.6*distanceToBath)*max(0.,.78+billow*2.);
+    }
+  }
+  float haze=exp(-dist*(.012+liquid*.0020));
+  color=mix(vec3(.019,.043,.058)*(.18+.82*opened),color,haze);
+  float clear=exp(-steam*dist*.020);
+  color=mix(vec3(.09,.112,.12)*(.1+.9*opened),color,clear);
+  if(opening>.001)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
+  color+=sun*slitHaze(ro,-v,dist);
+  return vec4(color,clear*haze);
+}
+`;
+
+// Continue the air across the open doorway even where the visible surface
+// belongs to a different room. The destination colour gets attenuated once.
+export const entranceAir =
+  rays +
+  `
+void main(){
+  vec3 ro=cameraPosition;
+  if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
+  gl_FragColor=atmosphere(ro,normalize(ro-p),length(ro-p),opening*opening*mix(.38,1.,alignment));
+}`;
+
+export const fragmentShader =
+  rays +
+  `
 vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
   vec3 l=at-p;
   float d2=dot(l,l);
@@ -229,9 +271,6 @@ vec3 transmission(vec3 from,vec3 to){
   // unresolved high orders near the contact pads.
   vec3 fringe=.5-.5*cos(2.*phase)*exp(-.005*phase*phase);
   return .001+.35*axis*axis*fringe;
-}
-float bathCentre(vec2 r){
-  return r.y<0.?2.96:4.75;
 }
 // Gravity waves on the evaporating channels, parameterized by k in rad/m.
 // The surface gradient is shared by the viewing and incident rays.
@@ -406,25 +445,8 @@ void main(){
       if(opening>0.&&aperture(q,.005)>.5)color=well(q,-v,true);
     }
   }
-  float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-  color*=transmission(ro,p);
-  float liquid=0.,steam=0.;
-  for(int i=0;i<16;i++){
-    vec3 x=ro-v*((float(i)+jitter)*.0625*dist);
-    float water=fog(x);
-    liquid+=water;
-    if(water>.01&&x.y<4.){
-      vec2 parcel=x.xy+vec2(.38*x.z,-.24*seconds+.35*x.z);
-      float billow=noise(parcel*1.22)+noise(parcel*3.1)*.52;
-      float distanceToBath=length(max(abs(abs(x.xz)-vec2(bathCentre(x.xz),8.5))-vec2(1.1,6.1),vec2(0.)));
-      steam+=water*exp(-1.4*x.y-1.6*distanceToBath)*max(0.,.78+billow*2.);
-    }
-  }
-  float haze=exp(-dist*(.012+liquid*.0020));
-  color=mix(vec3(.019,.043,.058)*(.18+.82*opened),color,haze);
-  color=mix(vec3(.09,.112,.12)*(.1+.9*opened),color,exp(-steam*dist*.020));
-  if(opening>.001)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
-  color+=sun*slitHaze(ro,-v,dist);
+  vec4 path=atmosphere(ro,v,dist,opened);
+  color=color*transmission(ro,p)*path.a+path.rgb;
   gl_FragColor=vec4(color,1.);
 }`;
 

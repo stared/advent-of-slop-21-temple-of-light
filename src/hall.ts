@@ -42,6 +42,7 @@ function batch(mat: T.Material) {
 
 // Crossing the same bronze joint has the same meaning in each room.
 const doorTread = { edge: 22.42, width: 4.48, stone: 0x83796b };
+export const northTread = { edge: -15.1, width: 4.2, stone: 0xb8ac95 };
 const mirrorTread = { edge: 8.5, width: 7.1, stone: 0xb8ac95 };
 const treadDepth = 2.2;
 
@@ -77,7 +78,13 @@ export function build(mat: T.Material) {
       }
       obstacles.push([x, z, 1.2, 6.16]);
     }
-    box(15.1 * s, 7.5, 0, 0.2, 15, 38);
+    if (s < 0) box(15.1 * s, 7.5, 0, 0.2, 15, 38);
+    else {
+      box(15.1, 9.5, 0, 0.2, 11, 38);
+      box(15.1, 2, -16.1, 0.2, 4, 5.8);
+      box(15.1, 2, 5.1, 0.2, 4, 27.8);
+      for (const end of [-1, 1]) box(14.98, 2, -11 + end * 2.235, 0.06, 4, 0.07, bronze, 1);
+    }
     for (const z of [-16, 8, 13, 17]) {
       if (s < 0 && z === -16) continue;
       const x = 10.7 * s;
@@ -129,7 +136,16 @@ export function build(mat: T.Material) {
   ring(-10.56, 3.8, -18.59, 3.42, 0.18, bronze);
   ring(-10.56, 3.8, -18.58, 3.39, 0.12, iron);
   add(new T.TorusGeometry(3.42, 0.035, 8, 192), -10.56, 3.8, -18.61, bronze, 1);
-  for (let i = -6; i <= 12; i++) box(i * 1.1, 7.5, -18.75, 0.28, 15, 0.51, basalt);
+  // Continue the fluting across the two sliding leaves in the north wall.
+  for (let i = -6; i <= 12; i++) {
+    if (Math.abs(i) < 3) box(i * 1.1, 9.6, -18.75, 0.28, 10.8, 0.51, basalt);
+    else box(i * 1.1, 7.5, -18.75, 0.28, 15, 0.51, basalt);
+  }
+  for (const s of [-1, 1]) {
+    box(s * 2.35, 2.1, -18.74, 0.3, 4.2, 0.52, basalt);
+    box(s * 2.23, 2.1, -18.47, 0.05, 4.2, 0.038, bronze, 1);
+  }
+  box(0, 4.09, -18.75, 4.6, 0.22, 0.52, basalt);
   // Shadow theatre. Three small sources share one patch of lime plaster.
   box(-14.96, 2.6, 0, 0.12, 5.2, 10.4, 0xe9e5d8);
   box(-8, 2.4, 0, 0.36, 4.8, 5.6, basalt);
@@ -175,7 +191,7 @@ export function build(mat: T.Material) {
   box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
   // The first tread surrounds the sunlit patch. The second spans the
   // walkway between the baths. Both have the same brass nosing.
-  for (const { edge, width, stone } of [doorTread, mirrorTread]) {
+  for (const { edge, width, stone } of [doorTread, mirrorTread, northTread]) {
     const z = edge - treadDepth / 2;
     box(0, 0.003, z, width, 0.006, treadDepth, iron, 1);
     box(0, 0.008, z, width - 0.08, 0.008, 2.08, stone, 8);
@@ -186,7 +202,8 @@ export function build(mat: T.Material) {
     }
   }
   const floor = batch(mat);
-  box(0, 7.5, -19.1, 30, 15, 0.2);
+  box(0, 9.5, -19.1, 30, 11, 0.2);
+  for (const s of [-1, 1]) box(s * 8.6, 2, -19.1, 12.8, 4, 0.2);
   add(new T.CircleGeometry(3.27, 192), -10.56, 3.8, -18.61, 0xffffff, 4);
   const wall = batch(mat);
   hall.add(floor, wall);
@@ -198,7 +215,24 @@ export function build(mat: T.Material) {
     hall.add(leaf);
     return leaf;
   });
-  return { hall, architecture, floor, wall, doors };
+  const northDoors = [-1, 1].map((s) => {
+    box(s * 1.1, 2, -19.33, 2.2, 4, 0.25, concrete);
+    for (const x of [0.05, 1.1, 2.06]) box(s * x, 2, -19.13, x < 1 ? 0.095 : 0.21, 4, 0.14, basalt);
+    box(s * 0.028, 2, -19.05, 0.05, 4, 0.04, bronze, 1);
+    const leaf = batch(mat);
+    hall.add(leaf);
+    return leaf;
+  });
+  const eastDoors = [-1, 1].map((s) => {
+    box(15.29, 2, s * 1.1, 0.25, 4, 2.2, concrete);
+    box(15.18, 2, s * 0.045, 0.04, 4, 0.09, basalt);
+    box(15.43, 2, s * 0.035, 0.05, 4, 0.07, bronze, 1);
+    const leaf = batch(mat);
+    leaf.position.z = -11;
+    hall.add(leaf);
+    return leaf;
+  });
+  return { hall, architecture, floor, wall, doors, northDoors, eastDoors };
 }
 
 export function visitor(mat: T.Material) {

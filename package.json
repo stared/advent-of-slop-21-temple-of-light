@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "vite",
-    "test": "node --test tests/optics.mjs",
+    "test": "node --test tests/*.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview"
   },

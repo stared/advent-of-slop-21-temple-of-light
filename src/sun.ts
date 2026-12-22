@@ -21,18 +21,22 @@ export function solarShadows(person: T.Group) {
   depth.minFilter = depth.magFilter = T.LinearFilter;
   const atlas = new T.WebGLRenderTarget(4096, 2048, { depthTexture: depth, format: T.RedFormat });
   const scene = new T.Scene();
+  const angles = { value: directions };
+  const convergence = { value: 0 };
   const mat = new T.ShaderMaterial({
-    uniforms: { slopes: { value: directions }, origin: { value: person.position } },
+    uniforms: { slopes: angles, convergence, origin: { value: person.position } },
     side: T.DoubleSide,
     colorWrite: false,
     vertexShader: `
     uniform vec2 slopes[32];
     uniform vec3 origin;
+    uniform float convergence;
     void main(){
       int id=gl_InstanceID;
       float s=id<32?1.:-1.;
       vec3 p=(modelMatrix*vec4(position,1.)).xyz;
       vec2 local=(p.xz-origin.xz-s*(p.y-.9)*slopes[id%32])/vec2(2.56,1.44);
+      local.x/=1.-convergence*(p.y-.9);
       vec2 tile=vec2(id%8,id/8);
       gl_Position=vec4((tile+.5+local)*.25-1.,-s*(p.y-.9),1.);
     }`,
@@ -46,7 +50,9 @@ export function solarShadows(person: T.Group) {
     return mesh;
   });
   const view = new T.OrthographicCamera();
-  function update(renderer: T.WebGLRenderer) {
+  function update(renderer: T.WebGLRenderer, slopes = directions, focus = 0) {
+    angles.value = slopes;
+    convergence.value = focus;
     person.updateMatrixWorld(true);
     copies.forEach((mesh, i) => {
       mesh.matrix.copy(person.children[i]!.matrixWorld);

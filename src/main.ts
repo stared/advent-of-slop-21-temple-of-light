@@ -1,22 +1,32 @@
-import { circulation } from './air';
-import { solarShadows, directions } from './sun';
+import { circulation } from './air.ts';
+import { solarShadows, directions } from './sun.ts';
 import * as T from 'three';
-import { build, visitor, obstacles, contacts } from './hall';
-import { arrival, stride, walkSpeed, runSpeed } from './motion';
-import { acoustics } from './sound';
-import { fragmentShader, vertexShader, dustVertex, dustFragment } from './light';
+import { build, visitor, obstacles, contacts } from './hall.ts';
+import { north } from './north.ts';
+import { reflector } from './reflector.ts';
+import { daylight } from './spectrum.ts';
+import { roof } from './grating.ts';
+import { blockedNorth, northGate, eastGate, exitZ, inReturn, inMirrorRoom } from './route.ts';
+import { arrival, stride, walkSpeed, runSpeed } from './motion.ts';
+import { acoustics } from './sound.ts';
+import { fragmentShader, vertexShader, dustVertex, dustFragment } from './light.ts';
 
 const renderer = new T.WebGLRenderer({ powerPreference: 'high-performance' });
 const canvas = renderer.domElement;
 document.querySelector('#app')!.append(canvas);
-const camera = new T.PerspectiveCamera(66, 1, 0.15, 110);
+const camera = new T.PerspectiveCamera(66, 1, 0.12, 150);
 const copy = new T.PerspectiveCamera();
-const target = () =>
-  new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, depthTexture: new T.DepthTexture(1, 1) });
+const target = () => new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType });
 const cornerView = target(),
   floorView = target(),
   wallView = target(),
   frame = target();
+// Subpixel coverage matters at the tangencies of the sweeping beam and
+// at the water/air boundary. Query support for this specific HDR format.
+const gl = renderer.getContext() as WebGL2RenderingContext;
+const samples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
+frame.samples = samples?.includes(4) ? 4 : samples?.includes(2) ? 2 : 0;
+frame.resolveDepthBuffer = false;
 frame.texture.generateMipmaps = true;
 frame.texture.minFilter = T.LinearMipmapLinearFilter;
 const data = new Uint8Array(512 * 512);
@@ -62,7 +72,7 @@ const uniforms = {
   eye: { value: camera.position },
 };
 const mat = new T.ShaderMaterial({ vertexShader, fragmentShader, uniforms });
-const { hall, architecture, floor, wall, doors } = build(mat);
+const { hall, architecture, floor, wall, doors, northDoors, eastDoors } = build(mat);
 const { person, legs } = visitor(mat);
 hall.add(person);
 const solar = solarShadows(person);
@@ -94,6 +104,16 @@ const dust = new T.Points(
   }),
 );
 hall.add(dust);
+const wing = north(dustUniforms);
+hall.add(wing.group);
+const gate = northGate();
+const sideGate = eastGate();
+const east = daylight(dustUniforms);
+hall.add(east.group);
+const west = reflector({ ...dustUniforms, pipes: wing.pipes }, person);
+hall.add(west.group);
+let eastGap = 0;
+let northGap = 0;
 const depth = new T.MeshBasicMaterial();
 const post = new T.Mesh(
   new T.PlaneGeometry(2, 2),
@@ -153,9 +173,25 @@ const pose = new T.Vector4();
 function draw() {
   uniforms.reflectedFloor.value = uniforms.reflectedWall.value = null;
   pose.set(pos.x, pos.z, person.rotation.y, legs[0]!.rotation.x);
+  const outside = inReturn(pos.x, pos.z);
+  const atMirror = inMirrorRoom(pos.x, pos.z);
+  // Thick walls and the two dog-legs break all sight lines to the
+  // original hall beyond these positions, even at the widest field of view.
+  const entranceVisible = pos.z > -64 && !atMirror && (!outside || pos.z > -16);
+  const northVisible = northGap > 0 && (!outside || pos.z < -74 || pos.z > -16);
+  west.group.visible = false;
+  east.group.visible = false;
+  eastDoors.forEach((d) => (d.visible = false));
+  if (outside || eastGap > 0) east.prepare(pos.x, eastGap);
+  wing.group.visible = false;
+  northDoors.forEach((d) => (d.visible = false));
   dust.visible = architecture.visible = floor.visible = wall.visible = false;
   person.visible = true;
   if (!pose.equals(shadowPose)) {
+    if (outside && Math.abs(pos.z - roof.z) < 8.6) {
+      if (pos.x > roof.x) solar.update(renderer, east.angles, 1 / (roof.y - 0.9));
+      else solar.update(renderer);
+    }
     // Outside either shaft the visitor cannot occlude sunlight. The
     // margins include the atlas footprint and the solar disc at the roof.
     if (!Number.isFinite(shadowPose.x) || Math.abs(pos.z - 21.32) < 1.1 || Math.abs(pos.z + 7.5) < 3.9) {
@@ -170,19 +206,34 @@ function draw() {
     }
     shadowPose.copy(pose);
   }
-  dust.visible = architecture.visible = true;
-  // Reflection in two perpendicular planes is a half turn about their intersection.
-  // Both mirror orders can share this view.
-  uniforms.pass.value = 3;
-  copy.copy(camera);
-  copy.position.set(pos.x, -pos.y, -37.22 - pos.z);
-  copy.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), Math.PI));
-  render(hall, copy, cornerView);
-  uniforms.reflectedFloor.value = uniforms.reflectedWall.value = cornerView.texture;
-  floor.visible = true;
-  uniforms.pass.value = 2;
-  reflection('z', -18.61, wallView);
-  wall.visible = true;
+  dust.visible = architecture.visible = entranceVisible;
+  doors.forEach((d) => (d.visible = entranceVisible));
+  northDoors.forEach((d) => (d.visible = entranceVisible));
+  eastDoors.forEach((d) => (d.visible = entranceVisible));
+  east.group.visible = outside || (eastGap > 0 && entranceVisible) || (!atMirror && pos.z < -63);
+  east.floor.visible = false;
+  west.group.visible = atMirror || (northVisible && pos.z < -24 && pos.z > -74);
+  west.floor.visible = false;
+  if (west.group.visible) west.prepare();
+  person.children.forEach(
+    (d) => ((d as T.Mesh).material = atMirror ? west.material : outside ? east.mat : mat),
+  );
+  if (entranceVisible && pos.z > -18.61) {
+    // Reflection in two perpendicular planes is a half turn about their intersection.
+    // Both mirror orders can share this view.
+    uniforms.pass.value = 3;
+    copy.copy(camera);
+    copy.position.set(pos.x, -pos.y, -37.22 - pos.z);
+    copy.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), Math.PI));
+    render(hall, copy, cornerView);
+    uniforms.reflectedFloor.value = uniforms.reflectedWall.value = cornerView.texture;
+    floor.visible = true;
+    uniforms.pass.value = 2;
+    reflection('z', -18.61, wallView);
+  }
+  if (northVisible) wing.prepare(renderer, pos.z);
+  wing.floor.visible = false;
+  wall.visible = entranceVisible;
   floor.visible = false;
   uniforms.pass.value = 1;
   reflection('y', 0, floorView);
@@ -190,7 +241,10 @@ function draw() {
   uniforms.reflectedWall.value = wallView.texture;
   uniforms.pass.value = 0;
   person.visible = false;
-  floor.visible = true;
+  wing.floor.visible = true;
+  east.floor.visible = true;
+  west.floor.visible = true;
+  floor.visible = entranceVisible;
   render(hall, camera, frame);
   render(post, flat, null);
 }
@@ -211,6 +265,20 @@ person.position.z = camera.position.z;
 const advance = arrival();
 let doorGap = 0;
 function arrive(dt: number) {
+  const travel = gate(dt, pos.x, pos.z);
+  northGap = travel.gap;
+  northDoors[0]!.position.x = -northGap;
+  northDoors[1]!.position.x = northGap;
+  const side = sideGate(dt, pos.x, pos.z);
+  eastGap = side.gap;
+  eastDoors[0]!.position.z = exitZ - eastGap;
+  eastDoors[1]!.position.z = exitZ + eastGap;
+  if (side.release) sound?.east(false);
+  if (side.settle) sound?.east(true);
+  west.advance(dt, pos.x, pos.z);
+  wing.advance(dt, { x: pos.x, z: pos.z, yaw, leg: legs[0]!.rotation.x });
+  if (travel.release) sound?.north(false);
+  if (travel.settle) sound?.north(true);
   const state = advance(dt, contacts(pos.x, pos.z));
   if (state.release) sound?.release();
   if (state.settle) sound?.settle();
@@ -304,8 +372,7 @@ function move(dt: number) {
     const was = pos[axis];
     pos[axis] += step[axis];
     if (
-      Math.abs(pos.x) > 14.53 ||
-      pos.z < -17.87 ||
+      blockedNorth(pos.x, pos.z, northGap, eastGap) ||
       pos.z > 38.38 ||
       (pos.z > 17.9 && Math.abs(pos.x) > 1.57) ||
       (Math.abs(pos.z - 19.55) < 0.63 && Math.abs(pos.x) + 0.32 > doorGap) ||
@@ -325,6 +392,9 @@ function move(dt: number) {
   person.rotation.y = yaw;
   legs.forEach((leg, i) => (leg.rotation.x = (i ? 1 : -1) * 0.14 * Math.sin(walk) * speed));
 }
+// Warm the gallery shaders while the visitor is in the passage, so the
+// turn into a new room does not have to wait for its programs to link.
+window.setTimeout(() => void renderer.compileAsync(hall, camera), 350);
 let previous: number | undefined;
 document.addEventListener('visibilitychange', () => {
   previous = undefined;
@@ -340,6 +410,7 @@ renderer.setAnimationLoop((time) => {
     move(dt / steps);
     arrive(dt / steps);
   }
+  sound?.water(wing.flow.value, wing.pipes.value);
   sound?.listen();
   draw();
 });

@@ -1,7 +1,8 @@
-import { Vector3, type PerspectiveCamera } from 'three';
+import { MathUtils, Vector3, type PerspectiveCamera } from 'three';
+import { arches, span, launchHeight, schedule, filled } from './jet.ts';
+import { flight, sheet } from './scan.ts';
 
 // A short contact between metal parts excites several damped resonances.
-// Only the moving mechanisms produce sound. There is no continuous bed.
 function strike(ctx: AudioContext, modes: number[]) {
   const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
   const samples = buffer.getChannelData(0);
@@ -35,6 +36,40 @@ function room(ctx: AudioContext, output: GainNode, delay: number, duration: numb
   return reverb;
 }
 
+// A splash entrains air. Approximate the ringing of individual bubbles
+// near atmospheric pressure with the Minnaert frequency, f r ≈ 3.26 m/s.
+// Wrap whole decays around the ends so the buffer has no splice.
+function impacts(ctx: AudioContext, rate: number, seconds: number, maxRadius: number) {
+  const hz = ctx.sampleRate;
+  const buffer = ctx.createBuffer(1, Math.round(hz * seconds), hz);
+  const a = buffer.getChannelData(0);
+  for (let n = 0; n < rate * seconds; n++) {
+    const start = Math.floor(Math.random() * a.length);
+    const radius = 0.00045 * Math.pow(maxRadius / 0.00045, Math.random());
+    const f = 3.26 / radius;
+    const omega = (2 * Math.PI * f) / hz;
+    const damping = Math.exp(-(0.31 * f + 125) / hz);
+    const strength = (0.13 + Math.pow(Math.random(), 6)) * (0.45 + 0.55 * Math.sqrt(f / 2000));
+    // Short, noisy impact followed by a damped oscillation.
+    let x = 0,
+      y = strength;
+    const dc = damping * Math.cos(omega),
+      ds = damping * Math.sin(omega);
+    for (let i = 0; i < (5 * hz) / (0.31 * f + 125); i++) {
+      a[(start + i) % a.length]! +=
+        x + (Math.random() - 0.5) * strength * 0.21 * Math.max(0, 1 - (i * 1700) / hz);
+      const next = x * dc + y * ds;
+      y = y * dc - x * ds;
+      x = next;
+    }
+  }
+  let power = 0;
+  for (const sample of a) power += sample * sample;
+  const norm = 0.086 * Math.sqrt(a.length / power);
+  for (let i = 0; i < a.length; i++) a[i]! *= norm;
+  return buffer;
+}
+
 export function acoustics(camera: PerspectiveCamera) {
   const ctx = new AudioContext();
   const output = ctx.createGain();
@@ -46,6 +81,52 @@ export function acoustics(camera: PerspectiveCamera) {
   const iris = strike(ctx, [189, 281, 464, 769, 1252]);
   const active = new Map<PannerNode, Vector3>();
   const relative = new Vector3();
+
+  // Uncorrelated stretches of the same pool. Only the falling water
+  // excites them, starting at its actual impact positions and times.
+  const rain = impacts(ctx, 3000, 6.17, 0.0061);
+  const drops = impacts(ctx, 290, 5.63, 0.0042);
+  function wet(point: Vector3, buffer: AudioBuffer, arrival: number, volume: number, jet = -1) {
+    const source = ctx.createPanner();
+    source.refDistance = 2.7;
+    const level = ctx.createGain();
+    level.gain.value = 0;
+    level.connect(source).connect(output);
+    const send = ctx.createGain();
+    send.gain.value = 0.41;
+    source.connect(send).connect(hall);
+    let loop: AudioBufferSourceNode | undefined;
+    return (clock: number, transmission: number) => {
+      const heard = clock - camera.position.distanceTo(point) / 343;
+      const age = heard - arrival;
+      if (jet >= 0 && !filled(heard, jet, schedule[jet]!.duration)) transmission = 0;
+      const gain = volume * transmission * MathUtils.smoothstep(age, 0, buffer === rain ? 1.3 : 0.21);
+      if (!loop) {
+        if (!gain) return;
+        loop = ctx.createBufferSource();
+        loop.buffer = buffer;
+        loop.loop = true;
+        loop.playbackRate.value = 0.945 + 0.11 * Math.random();
+        loop.connect(level);
+        active.set(source, point);
+        loop.start(0, Math.random() * buffer.duration);
+      }
+      level.gain.setTargetAtTime(gain, ctx.currentTime, 0.055);
+    };
+  }
+  const falls = [-3.68, 0, 3.68].map((x) => wet(new Vector3(x, 0.08, sheet.z), rain, flight(0), 0.24));
+  const mouths = arches.map(({ z }, i) =>
+    wet(new Vector3(span / 2, launchHeight, z), drops, schedule[i]!.delay + schedule[i]!.duration, 0.07, i),
+  );
+  function water(flow: number, pipes: number) {
+    const depth = camera.position.x > 14 ? 0 : -camera.position.z;
+    const gate = MathUtils.smoothstep(depth, 16, 27) * (1 - MathUtils.smoothstep(depth, 48, 55));
+    const sideDoor = 1 - 0.96 * MathUtils.smoothstep(-camera.position.x, 12, 20);
+    const tunnel =
+      sideDoor * MathUtils.smoothstep(depth, 45, 51) * (1 - MathUtils.smoothstep(depth, 63.5, 72));
+    for (const splash of falls) splash(flow, gate);
+    for (const splash of mouths) splash(pipes, tunnel);
+  }
 
   function listen() {
     if (!active.size) return;
@@ -84,11 +165,18 @@ export function acoustics(camera: PerspectiveCamera) {
 
   return {
     listen,
+    water,
     release() {
       contact(latch, new Vector3(0, 3.1, 19.5), 0.28, passage);
     },
     settle() {
       for (const side of [-1, 1]) contact(stop, new Vector3(side * 2.1, 0.2, 19.5), 0.095, passage);
+    },
+    east(end: boolean) {
+      contact(end ? stop : latch, new Vector3(15.3, 2.1, -11), end ? 0.105 : 0.25, hall);
+    },
+    north(end: boolean) {
+      contact(end ? stop : latch, new Vector3(0, 2.1, -19.3), end ? 0.105 : 0.25, hall);
     },
     shift() {
       contact(latch, new Vector3(11.37, 15, -7.5), 0.58, hall);
