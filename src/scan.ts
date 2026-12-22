@@ -11,6 +11,18 @@ export const speed = 1.6;
 export const gravity = 9.81;
 export const flight = (height: number) =>
   (Math.sqrt(speed * speed + 2 * gravity * (head - height)) - speed) / gravity;
+// Travelling release envelope at the header, evaluated again where the
+// falling water hits the pool. The shader uses the same birth-time clock.
+export function rainFlux(x: number, birth: number) {
+  const gap = T.MathUtils.smoothstep(Math.cos(0.73 * birth) * Math.cos(1.37 * birth + 0.5), 0.72, 0.99);
+  const slant = x + 0.25 * Math.sin(x * 0.93 + 1.3 * birth);
+  const veil = T.MathUtils.smoothstep(
+    Math.cos(1.73 * slant + 1.54 * birth) + 0.28 * Math.sin(5 * slant - birth),
+    -0.4,
+    0.74,
+  );
+  return T.MathUtils.smoothstep(birth, 0, 1.3) * (1 - gap * 0.88 * veil) * (0.84 + 0.16 * veil);
+}
 export const scanExtent = 4.2;
 export const farScale = (lens.z - absorber) / throwDistance;
 

@@ -1,8 +1,21 @@
+import { vaults } from '../src/vault.ts';
+import { visitor } from '../src/visitor.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import { northGate, eastGate, blockedNorth, returnPools, thresholds, crosses } from '../src/route.ts';
-import { orbit, lens, sheet, pointOnRay, absorber, head, flight, gravity, speed } from '../src/scan.ts';
+import {
+  rainFlux,
+  orbit,
+  lens,
+  sheet,
+  pointOnRay,
+  absorber,
+  head,
+  flight,
+  gravity,
+  speed,
+} from '../src/scan.ts';
 import {
   stream,
   span,
@@ -15,7 +28,17 @@ import {
   transmitted,
   schedule,
 } from '../src/jet.ts';
-import { mask, phaseMatch, intercept, detector, pixel, axial, elevation, pairSource } from '../src/pairs.ts';
+import {
+  relay,
+  mask,
+  phaseMatch,
+  intercept,
+  detector,
+  pixel,
+  axial,
+  elevation,
+  pairSource,
+} from '../src/pairs.ts';
 import { land, exitSine, roof, low, high, spectralIntegral, incidence, eastWall } from '../src/grating.ts';
 import { directions } from '../src/sun.ts';
 import {
@@ -235,7 +258,12 @@ test('sampled events arrive antipodally and on the tilted detector', () => {
 });
 
 test('blocking just the lower path suppresses its partner, with gaps tracking opposite sides', () => {
-  const at = (x, z) => mask({ x, z, yaw: 0, leg: 0 });
+  const { person } = visitor(new T.MeshBasicMaterial({ side: T.DoubleSide }));
+  const prepare = mask(person);
+  const at = (x, z) => {
+    person.position.set(x, 0, z);
+    return prepare();
+  };
   assert.equal(at(0, -71)(0, -4.88), true);
   for (const s of [-1, 1]) {
     assert.equal(at(0, -79)(0, s * 4.88), false);
@@ -362,4 +390,45 @@ test('each cut travels with the jet, which stays dark until the path refills', (
     const dark = schedule.filter((_, i) => transmitted(t, i) < 1);
     assert.ok(dark.length <= 1);
   }
+});
+
+test('the real relay surface reflects both detector rims toward the approaching visitor', () => {
+  const front = new T.Vector3(0, detector.launch, detector.sourceZ);
+  const tilt = new T.Vector3(0, Math.sin(elevation), -Math.cos(elevation));
+  const vertical = new T.Vector3(0, -tilt.z, tilt.y);
+  const aim = new T.Vector3(0, 1.62, -73);
+  const center = front.clone().addScaledVector(tilt, -relay.curvature);
+  const { observatory } = vaults(new T.MeshBasicMaterial({ side: T.DoubleSide }));
+  for (const edge of [4.85, -4.85]) {
+    const target = pixel(0, edge);
+    const point = new T.Vector3(target.x, target.y, target.z);
+    const normal = tilt.clone();
+    const surface = center.clone();
+    for (let i = 0; i < 16; i++) {
+      surface.copy(center).addScaledVector(normal, relay.curvature);
+      normal.copy(point).sub(surface).normalize().add(aim.clone().sub(surface).normalize()).normalize();
+    }
+    assert.ok(Math.abs(surface.clone().sub(center).dot(vertical)) < relay.radius);
+    const sight = surface.clone().sub(aim).normalize();
+    const hit = new T.Raycaster(aim, sight, 0.001, 8).intersectObject(observatory)[0];
+    assert.ok(hit && hit.point.distanceTo(surface) < 0.001);
+    const outgoing = sight.reflect(hit.normal);
+    const image = new T.Raycaster(hit.point, outgoing, 0.002, 25).intersectObject(observatory)[0];
+    assert.ok(image && image.point.distanceTo(point) < 0.025);
+  }
+});
+
+test('the sound of each part of the falling sheet starts after flight and propagation', () => {
+  let varied = false;
+  for (let i = 0; i < 7; i++) {
+    const x = (i - 3) * 1.5;
+    const lag = flight(0) + Math.hypot(x, 1.54, 12) / 343;
+    for (let t = 0; t < lag; t += 0.01) assert.equal(rainFlux(x, t - lag), 0);
+    for (let t = lag + 1.3; t < 60; t += 0.02) {
+      const density = rainFlux(x, t - lag);
+      assert.ok(density >= 0 && density <= 1);
+      if (density < 0.45) varied = true;
+    }
+  }
+  assert.ok(varied);
 });

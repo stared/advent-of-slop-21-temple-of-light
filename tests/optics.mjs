@@ -178,3 +178,32 @@ test('walking down either side aisle bypasses the brass tread', () => {
     assert.ok(advance(0.1, contacts(0, 7.4)).shift);
   }
 });
+
+test('a volume update is independent of intermediate frame times and uses the right pools', () => {
+  for (const high of [false, true]) {
+    const a = circulation(high),
+      b = circulation(high);
+    a.update(0.95);
+    for (let i = 0; i < 95; i++) b.update(0.01);
+    const { width: w, height: h, data } = a.texture.image;
+    assert.equal(w, high ? 48 : 60);
+    assert.ok(Buffer.from(data).equals(Buffer.from(b.texture.image.data)));
+    const water = [];
+    const source = Math.round(condensate(Math.round(0.93 * 1024) / 1024) * 390000);
+    const row = high ? 14 : 21;
+    const sample = (x) => data[(row * w * h + x) * 2 + 1];
+    for (const x of high ? [12, 30] : [24, 35]) assert.equal(sample(x), source);
+    assert.notEqual(sample(high ? 21 : w / 2), source);
+    for (let z = 0; z < 76; z++)
+      for (let x = 0; x < w; x++) {
+        const index = 2 * (z * h * w + x) + 1;
+        if (data[index] === 0) continue;
+        const roof = index + 2 * (h - 1) * w;
+        assert.equal(data[roof], 0);
+        water.push(index);
+      }
+    assert.ok(water.length > 0);
+    a.texture.dispose();
+    b.texture.dispose();
+  }
+});

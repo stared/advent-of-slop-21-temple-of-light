@@ -1,22 +1,36 @@
-export const vertexShader = `
+import { theatre } from './lanterns.ts';
+import { glass } from './polariscope.ts';
+import { waves, skin } from './basin.ts';
+import { finishes } from './finishes.ts';
+import { instrument } from './heliograph.ts';
+export function vertexWithWater(water = '') {
+  return `
+${water ? 'uniform float seconds;' + water : ''}
 attribute vec4 finish;
-varying vec3 p, n;
+// At grazing angles a wave triangle may cover only one MSAA sample.
+// Interpolating at the pixel centre can put the ray outside the pool.
+centroid varying vec3 p;
+varying vec3 n, materialPoint;
 varying vec4 surface;
 void main(){
   surface=finish;
+  materialPoint=position;
   n=mat3(modelMatrix)*normal;
   vec4 world=modelMatrix*vec4(position,1.);
+  ${water ? 'if(finish.w==12.)world.y=elevation(world.xz).y;' : ''}
   p=world.xyz;
   gl_Position=projectionMatrix*viewMatrix*world;
 }`;
-
-const optics = `
-varying vec3 p,n;
+}
+export const vertexShader = vertexWithWater();
+export const hallVertex = vertexWithWater(waves);
+export const optics = `
+centroid varying vec3 p;
+varying vec3 n,materialPoint;
 varying vec4 surface;
 uniform mat4 projectionMatrix;
 uniform sampler2D grain, reflectedFloor, reflectedWall;
-uniform mat4 shadowVP[3];
-uniform sampler2D shadows[3];
+
 uniform float opening, alignment, gate;
 uniform vec2 bays;
 uniform int pass;
@@ -47,11 +61,12 @@ float slit(vec3 x){
 }
 // Query the same angular sample on the inward and reflected legs.
 float visible(vec3 x,int i,float s){
-  vec2 uv=(x.xz-eye.xz-s*(x.y-.9)*slopes[i])/vec2(2.56,1.44)+.5;
+  vec2 uv=(x.xz-eye.xz-s*(x.y-.9)*slopes[i])/vec2(3.12,1.64)+.5;
   if(any(greaterThan(abs(uv-.5),vec2(.498))))return 1.;
   vec2 tile=vec2(i%8,i/8)+(s<0.?vec2(0.,4.):vec2(0.));
-  return texture(solarDepth,vec3((uv+tile)/8.,.5-.5*s*(x.y-.9)-.0018));
+  return texture(solarDepth,vec3((uv+tile)/8.,.5-.46*s*(x.y-.9)-.00166));
 }
+${instrument}
 float mirror(vec2 q){
   float angle=atan(q.y,q.x);
   float joint=length(q)*abs(cos(3.*angle))*.333333;
@@ -61,14 +76,24 @@ float mirror(vec2 q){
 // the correct aperture, unfolding its path across the horizontal mirror.
 float irradiance(vec3 x,vec3 normal,float s){
   bool passage=x.z>19.;
+  if(!passage&&eclipse.x>.999){
+    float ray=projection(x,s,1.);
+    vec3 incoming=normalize(vec3(pupil.x-x.x,s*pupil.y-x.y,pupil.z-x.z));
+    float result=ray*max(0.,dot(incoming,normal));
+    if(s>0.) result+=perforations(x,.005)*max(0.,dot(toSun,normal));
+    return result;
+  }
   if(passage&&s<0.)return 0.;
   vec2 center=passage?slitFoot:focus;
   vec2 q=x.xz-center-s*x.y*slope;
   if(passage){
+    if(abs(q.y)<.05&&abs(q.x-pilotCentre)<.17){
+      return pinholeAt(x,q,pilotHole(q),3.6-x.y,pilotRadius,.0015)*max(0.,dot(toSun,normal));
+    }
     if(abs(q.x)>.8||abs(q.y)>.2)return 0.;
   }else{
     if(opening==0.||abs(q.y)>2.94||abs(q.x)>3.2)return 0.;
-    if(s<0.&&(length(q)>1.35||x.x< -7.18))return 0.;
+    if(s<0.&&(length(q)>1.35||behindScreen(x,slope)))return 0.;
   }
   float result=0.;
   for(int i=0;i<32;i++){
@@ -84,12 +109,13 @@ float irradiance(vec3 x,vec3 normal,float s){
   return result/32.;
 }
 float shaft(vec3 x,float s,int i){
+  if(eclipse.x>.999) return projection(x,s,0.)+(s>0.?perforations(x,0.):0.);
   vec2 q=x.xz-focus-x.y*s*slopes[i];
   float a=aperture(q+15.*(slopes[i]-slope),.003);
   if(a<.001)return 0.;
   if(s<0.){
     a*=mirror(q);
-    if(a<.001||x.x< -7.18)return 0.;
+    if(a<.001||behindScreen(x,slopes[i]))return 0.;
     a*=visible(x,i,s);
     x=vec3(q.x,0.,q.y+focus.y);
   }
@@ -129,7 +155,9 @@ const rays =
 float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
   vec2 o=ro.xz-focus-s*ro.y*slope, d=rd.xz-s*rd.y*slope;
   o.x-=2.07*(1.-alignment);
-  float r=mix(.81,2.77,alignment)+.155;
+  float r=opening*mix(.81,2.77,alignment)+(s>0.?.101:.18);
+  if(eclipse.z>0.)r=s>0.?2.73:2.08;
+  else if(s<0. && alignment>.999)r=min(r,1.34);
   float a=max(dot(d,d),.000001), t=-dot(o,d)/a;
   vec2 closest=o+t*d;
   float disc=r*r-dot(closest,closest);
@@ -176,7 +204,7 @@ vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
   color=mix(vec3(.019,.043,.058)*(.18+.82*opened),color,haze);
   float clear=exp(-steam*dist*.020);
   color=mix(vec3(.09,.112,.12)*(.1+.9*opened),color,clear);
-  if(opening>.001)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
+  if(opening>.001||eclipse.z>0.)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
   color+=sun*slitHaze(ro,-v,dist);
   return vec4(color,clear*haze);
 }
@@ -196,6 +224,7 @@ void main(){
 export const fragmentShader =
   rays +
   `
+${finishes}
 vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
   vec3 l=at-p;
   float d2=dot(l,l);
@@ -203,109 +232,8 @@ vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
   float highlight=pow(max(0.,dot(nn,normalize(dir+view))),40.);
   return (max(0.,dot(dir,nn))+.03+highlight*.5)*vec3(size/(size+d2));
 }
-float projector(float z,mat4 vp,sampler2D tex,vec3 nn){
-  vec3 l=vec3(-8.2,1.32,z)-p;
-  vec2 aim=l.yz/l.x-vec2(-.33/6.7,z/6.7);
-  float beam=1.-smoothstep(.32,.44,length(aim));
-  if(beam==0.||bays.x<.001)return 0.;
-  // The luminous squares are 15 cm across. Estimate a penumbra
-  // from the distance between the visitor and the receiving wall.
-  vec4 clip=vp*vec4(p,1.);
-  vec3 uvz=.5+.5*clip.xyz/clip.w;
-  float separation=max(0.,abs(p.x+8.2)/max(.2,abs(eye.x+8.2))-1.);
-  float radius=.075*separation/(1.400415*clip.w);
-  float occlusion=0.;
-  for(int i=0;i<36;i++){
-    vec2 samplePoint=(vec2(i%6,i/6)+.5)/3.-1.;
-    float depth=texture2D(tex,uvz.xy+samplePoint*max(radius,.001)).r;
-    occlusion+=step(depth+.00032,uvz.z)/36.;
-  }
-  return beam*max(0.,dot(nn,normalize(l)))*(1.-occlusion)*55./(1.+dot(l,l));
-}
-// Three wavelength samples in nanometres. Sum the internal reflections of
-// an air / clear surface film / water stack for each linear polarization.
-const vec3 lambda=vec3(635.,545.,455.);
-vec3 layer(float a,float b,vec3 phase){
-  vec3 interference=2.*a*b*phase;
-  return (a*a+b*b+interference)/(1.+a*a*b*b+interference);
-}
-vec3 coating(float cosine,float thickness){
-  float n=1.46, w=1.333;
-  float c=max(cosine,.001),s2=1.-c*c;
-  float f=sqrt(n*n-s2),g=sqrt(w*w-s2);
-  vec3 phase=cos(12.56637*f*thickness/lambda);
-  vec3 rs=layer((c-f)/(c+f),(f-g)/(f+g),phase);
-  f/=n*n;g/=w*w;
-  vec3 rp=layer((c-f)/(c+f),(f-g)/(f+g),phase);
-  return (rs+rp)*.5;
-}
-// Deviatoric stress (sigma_zz - sigma_yy, 2 tau_zy) of a diametral point load.
-// The hydrostatic term cancels. Average a small patch at each contact.
-vec2 loadAt(vec2 r){
-  float d2=max(dot(r,r),.0025);
-  return abs(r.y)*vec2(r.x*r.x-r.y*r.y,2.*r.x*r.y)/(d2*d2);
-}
-vec3 transmission(vec3 from,vec3 to){
-  if(max(from.x,to.x)<11.55||min(from.x,to.x)>13.01||abs(to.x-from.x)<.001)return vec3(1.);
-  vec3 ray=(to-from)/(to.x-from.x);
-  float count=0.;
-  for(int j=0;j<2;j++){
-    float plane=11.55+float(j)*1.46;
-    if((plane-to.x)*(plane-from.x)>=0.)continue;
-    vec3 hit=from+(plane-from.x)*ray;
-    if(abs(hit.z)<5.4&&abs(hit.y-2.9)<2.82)count++;
-  }
-  if(count<.5)return vec3(1.);
-  if(count<1.5)return vec3(.42);
-  vec3 hit=from+(12.78-from.x)*ray;
-  float panel=floor(hit.z/3.6+.5);
-  vec2 q=vec2(hit.z-panel*3.6,hit.y-2.9)/1.63;
-  if(length(q)>1.||abs(panel)>1.)return vec3(.001);
-  vec2 stress=loadAt(q-vec2(0.,1.))+loadAt(q+vec2(0.,1.));
-  float delta=length(stress);
-  // Crossed axes at 45 degrees to the loading direction.
-  float axis=stress.x/max(delta,.0001);
-  float path=1./sqrt(1.-(1.-1./dot(ray,ray))/2.25);
-  vec3 phase=3.141593*(305.+panel*135.)*delta*path/lambda;
-  // Average a narrow distribution about each primary to suppress
-  // unresolved high orders near the contact pads.
-  vec3 fringe=.5-.5*cos(2.*phase)*exp(-.005*phase*phase);
-  return .001+.35*axis*axis*fringe;
-}
-// Gravity waves on the evaporating channels, parameterized by k in rad/m.
-// The surface gradient is shared by the viewing and incident rays.
-vec3 waterNormal(vec2 r){
-  vec2 k1=vec2(23.,8.),k2=vec2(-9.,31.),k3=vec2(13.,-16.);
-  vec2 tilt=.062*normalize(k1)*cos(dot(k1,r)-sqrt(9.81*length(k1))*seconds)
-          +.045*normalize(k2)*cos(dot(k2,r)-sqrt(9.81*length(k2))*seconds)
-          +.034*normalize(k3)*cos(dot(k3,r)-sqrt(9.81*length(k3))*seconds);
-  return normalize(vec3(tilt.x,1.,tilt.y));
-}
-vec2 toBed(vec2 r){
-  vec3 ray=refract(normalize(vec3(-.62,-1.,0.)),waterNormal(r),1./1.333);
-  return r-.48*ray.xz/ray.y;
-}
-vec3 bottom(vec2 r,vec3 v,vec3 normal,vec3 indirect){
-  vec3 ray=refract(-v,normal,1./1.333);
-  vec2 bed=r-.48*ray.xz/ray.y;
-  vec2 center=vec2(sign(r.x)*bathCentre(r),sign(r.y)*8.5);
-  vec2 side=abs(bed-center)-vec2(1.08,6.04);
-  vec3 stone=vec3(.112,.177,.167)*(1.+.17*noise(bed*96.)+.31*noise(bed*7.));
-  if(max(side.x,side.y)>0.)return stone*.38*indirect;
-  if(r.y<0.&&r.x>0.&&r.x<3.6&&opening>0.){
-    // Solve for the point on the moving surface illuminating this patch
-    // of stone. The determinant gives the area expansion of a ray bundle.
-    vec2 entry=bed+vec2(.207,0.);
-    for(int i=0;i<5;i++)entry+=bed-toBed(entry);
-    vec2 e=vec2(.004,0.);
-    vec2 dx=toBed(entry+e)-toBed(entry-e);
-    vec2 dz=toBed(entry+e.yx)-toBed(entry-e.yx);
-    float gain=.000064/max(.000016,abs(dx.x*dz.y-dx.y*dz.x));
-    float exposure=irradiance(vec3(entry.x,0.,entry.y),vec3(0.,1.,0.),1.);
-    indirect+=sun*4.1*exposure*gain;
-  }
-  return stone*indirect;
-}
+${theatre}
+${glass}
 // Through a bevelled light well. A grazing view sees the reveal.
 vec3 well(vec2 q,vec3 dir,bool roundWell){
   float depth=roundWell?.72:.25;
@@ -314,38 +242,105 @@ vec3 well(vec2 q,vec3 dir,bool roundWell){
   float hit=roundWell?length(top)-3.10:max(edge.x,edge.y);
   vec3 lining=vec3(.91,.70,.46)*(.54+.94*exp(-abs(hit)*3.));
   vec3 daylight=vec3(2.85,2.7,2.35)*(.85+.4*dir.y);
-  float angle=length(dir-normalize(vec3(.62,1.,0.)));
-  daylight+=sun*75.*(1.-smoothstep(.00435,.00489,angle));
+  daylight+=sun*75.*solarRadiance(dir,.08);
   return mix(daylight,lining,smoothstep(-.005,.005,hit));
+}
+${waves}
+${skin}
+uniform sampler2D bed;
+vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
+  vec3 ray=refract(-v,normal,etaWater);
+  vec2 center=vec2(sign(r.x)*bathCentre(r),sign(r.y)*8.5);
+  vec2 side=vec2(1.08,6.04);
+  vec2 range=bankDistances(r-center,side,ray.xz);
+  float toFloor=-(waterDepth+wave)/ray.y;
+  float dist=min(toFloor,min(range.x,range.y));
+  vec3 hit=vec3(r.x,wave,r.y)+ray*dist;
+  vec2 q=hit.xz;
+  // Lay out the vertical west bank along the same atlas as the bed.
+  bool floorHit=toFloor<=dist;
+  bool west=ray.x<0.&&range.x<=dist;
+  if(west)q.x-=waterDepth+hit.y;
+  vec2 uv=floorHit?hit.xz:vec2(range.x<range.y?hit.z:hit.x,hit.y);
+  vec2 edges=min(fract(uv*2.),1.-fract(uv*2.))*.5;
+  float joint=smoothstep(.001,.0035+length(fwidth(uv))*.56,min(edges.x,edges.y));
+  float pores=.24*noise(uv*65.)+.19*noise(uv*21.)+.27*noise(uv*3.1);
+  vec3 rock=vec3(.143,.228,.226)*(.48+.52*joint)*(1.+pores);
+  vec3 light=indirect*(floorHit?.75:.43);
+  if(r.y<0.&&(opening>0.||eclipse.z>0.)&&(floorHit||west)){
+    vec2 sampleAt=atlasPoint(q,sign(r.x));
+    if(abs(sampleAt.y-.5)<.49){
+      float lod=clamp(log2(1.+length(fwidth(q))*96.),.34,2.1);
+      vec3 brighter=textureLod(bed,sampleAt,lod).rgb;
+      light+=sun*5.25*brighter;
+    }
+  }
+  vec3 attenuation=exp(-vec3(.44,.19,.124)*dist);
+  return rock*light*attenuation+(1.-attenuation)*vec3(.042,.083,.086)*indirect;
+}
+
+// Follow the specular ray to the ceiling or a wall. Project that point
+// into the planar reflection, rather than scrolling a noise displacement.
+vec3 waterImage(vec3 x,vec3 ray,vec2 screen){
+  if(ray.y<=0.)return textureLod(reflectedFloor,screen,.62).rgb;
+  vec3 t=(vec3(15.,15.,19.)-sign(ray)*x)/max(abs(ray),vec3(.0000001));
+  float lengthToRoom=min(t.x,min(t.y,t.z));
+  vec3 hit=x+ray*lengthToRoom;
+  vec4 c=projectionMatrix*viewMatrix*vec4(hit.x,-hit.y,hit.z,1.);
+  vec2 uv=c.xy/max(.01,c.w)*.5+.5;
+  uv.x=1.-uv.x;
+  vec2 edge=min(uv,1.-uv);
+  float support=smoothstep(0.,.065,min(edge.x,edge.y))*smoothstep(.0,.06,ray.y);
+  vec3 distant=textureLod(reflectedFloor,mix(screen,uv,support),.62).rgb;
+  if(abs(hit.y-15.)<.003 && opening>0.){
+    vec2 q=hit.xz-focus-15.*slope;
+    float visible=aperture(q,.048);
+    if(visible>0.)distant=mix(distant,well(q,ray,true)*exp(-.022*lengthToRoom),visible*.87);
+  }
+  return distant;
 }
 void main(){
   int kind=int(surface.w+.5);
+  bool liquidSurface=kind==12;
+  if(liquidSurface)kind=3;
+  bool garment=kind==6||kind==11;
+  if(kind==11)kind=1;
   vec3 nn=normalize(n), v=normalize(cameraPosition-p);
   vec3 ro=cameraPosition;
   if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
   if(pass==2)ro=mix(ro,p,(-18.61-ro.z)/(p.z-ro.z));
+  if(pass==5)ro=mix(ro,p,(analyzer-ro.x)/(p.x-ro.x));
   if(pass==3)ro=mix(ro,p,max(-ro.y/(p.y-ro.y),(-18.61-ro.z)/(p.z-ro.z)));
   float dist=length(ro-p);
   vec2 uv=p.xz;
   if(abs(nn.x)>.6)uv=p.zy;
   else if(abs(nn.z)>.6)uv=p.xy;
+  if(kind==9||kind==10)uv=materialPoint.zy;
   vec2 tile=vec2(2.,1.25);
   if(kind==3)tile=vec2(1.5);
-  vec2 edge=abs(fract(uv/tile+.5)-.5)*tile;
-  float seam=min(edge.x,edge.y);
-  float coarse=noise(uv*1.6)*.23+noise(uv*8.)*.14+noise(uv*28.)*.14;
-  float fine=noise(uv*213.)*.35+noise(uv*74.)*.19;
-  float grit=coarse+fine;
   vec3 base=surface.rgb;
-  if(kind==0||kind==3||kind==5||kind==7){
-    float streak=noise(uv*vec2(83.,1.7))*.115;
-    float joint=1.-smoothstep(.003,.005+fwidth(seam),seam);
-    float holes=1.-smoothstep(.013,.023,length(abs(fract(uv/tile)-.5)*tile-vec2(.32,.18)));
-    base*=max(.05,1.+grit*1.35+streak*1.35+noise(floor(uv/tile)*13.)*.14)* (1.-.72*joint)*(1.-.75*holes);
-  }else if(kind==1)base*=1.+grit*.45;
-  else if(kind==8)base*=1.+grit*.7;
+  float coarse=noise(uv*1.6)*.23+noise(uv*8.)*.14;
+  float grit=noise(uv*74.)*.19+coarse;
+  bool stone=kind==0||kind==3||kind==5||kind==7||kind==8||kind==10;
+  Finish finish=Finish(vec3(1.),0.,.6,0.);
+  if(stone){
+    float polish=kind==3?.88:kind==8?.52:.16;
+    finish=limestone(uv,tile,polish,kind==8?0.:1.);
+    // The entrance still shows the board grain and recessed ties of
+    // cast concrete. The honed stone inside has no formwork holes.
+    if(kind==0&&p.z>=18.96){
+      float streak=noise(uv*vec2(83.,1.7))*.16;
+      float holes=1.-smoothstep(.013,.023,length(abs(fract(uv/tile)-.5)*tile-vec2(.32,.18)));
+      finish.colour*=max(.05,1.+grit*.73+streak)*(1.-.77*holes);
+      finish.height+=.001*streak-.004*holes;
+    }
+  }else if(kind==1)finish=bronze(uv);
+  base*=finish.colour;
+  nn=relief(p,nn,finish.height);
   float floorR=length(p.xz-focus);
   float opened=opening*opening*mix(.38,1.,alignment);
+  float lunar=eclipse.w;
+  float through=opened+.084*lunar+.016*eclipse.z;
   float occ=(.42+.58*smoothstep(0.,1.5,min(15.-abs(p.x),19.-abs(p.z))));
   if(kind==3||kind==8){
     float dz=min(abs(p.z+16.),min(abs(p.z-13.),min(abs(p.z-17.),abs(p.z-8.))));
@@ -358,9 +353,29 @@ void main(){
   light+=sun*opened*(lamp(vec3(2.07*(1.-alignment),.3,-7.5),nn,v,9.)*2.1
                   +lamp(vec3(-6.48,11.,-7.5),nn,v,5.)*alignment*1.25);
   light+=sky*opened*lamp(vec3(9.3+2.07*(1.-alignment),15.,-7.5),nn,v,9.)*1.5;
+  if(eclipse.x>0.&&kind!=9&&kind!=10){
+    light+=sun*lunar*(lamp(vec3(-6.48,10.7,-7.5),nn,v,5.)*.26+lamp(vec3(0.,.3,-7.5),nn,v,1.8)*.21);
+    light+=sun*eclipse.z*lamp(vec3(0.,.32,-7.5),nn,v,6.)*.053;
+  }
   light+=bays.y*vec3(1.,.87,.69)*lamp(vec3(13.18,2.8,clamp(p.z,-5.,5.)),nn,v,2.)*.72;
-  // Skylight scattered back from the limestone picks out the mask.
-  if(kind==6)light+=sky*opened*.18;
+  if(garment){
+    // Warm floor return seen in the north mirror by the visitor's
+    // mask. Only the part projected inside the circular glass contributes.
+    vec3 other=vec3(0.,.86,-29.72);
+    vec3 d=other-p;
+    vec2 hit=p.xy+d.xy*(-18.61-p.z)/min(-.01,d.z);
+    float facing=1.-smoothstep(2.65,4.1,distance(hit,vec2(-10.56,3.8)));
+    float wallFill=1./(1.+.096*dot(p.xz-vec2(-10.56,-18.61),p.xz-vec2(-10.56,-18.61)));
+    float arc=clamp(dot(nn,normalize(d)),0.,1.);
+    light+=sky*.048*(.63+.37*nn.y);
+    light+=vec3(1.,.817,.62)*(.12+.88*through)*
+      (.205*facing*arc+.099*wallFill*(.25+.75*arc));
+    if(kind==6){
+      float sheen=pow(max(0.,1.-dot(nn,v)),3.);
+      base*=1.+.08*noise(materialPoint.xy*471.);
+      if(base.r<.52)base+=sheen*.11;
+    }
+  }
   // Diffuse return from the passage reaches the first rows of stone
   // through the open doorway, with its width set by the moving leaves.
   if(p.z<19.&&gate>0.){
@@ -381,8 +396,11 @@ void main(){
       grit*=1.8-1.6*wet;
     }
   }
-  if(p.x< -8.21&&bays.x>.001)light+=smoothstep(0.,1.,bays.x)*vec3(projector(-1.45,shadowVP[0],shadows[0],nn),
-    projector(0.,shadowVP[1],shadows[1],nn),projector(1.45,shadowVP[2],shadows[2],nn))*1.55;
+  if(bays.x>.001){
+    float on=smoothstep(0.,1.,bays.x);
+    if(p.x>-14.87)light+=on*lamp(vec3(-14.69,1.8,0.),nn,v,6.1)*vec3(.39,.335,.28);
+    if(p.x<originX-.03)light+=on*vec3(projector(0,nn),projector(1,nn),projector(2,nn))*1.28;
+  }
   float direct=irradiance(p,nn,1.);
   float returned=irradiance(p,nn,-1.);
   // Absorption and scattering act over both segments of the reflected path.
@@ -390,14 +408,28 @@ void main(){
   vec3 indirect=light;
   light+=sun*7.5*(direct*exp(-.02471*(h-p.y))+returned*exp(-.02471*(15.+p.y)));
   vec3 color=base*light;
+  if(garment){
+    vec3 reflected=reflect(-v,nn);
+    vec3 image=normalize(vec3(0.,1.4,-29.72)-p);
+    float accent=pow(max(0.,dot(image,reflected)),17.);
+    float grazing=pow(max(0.,1.-dot(v,nn)),4.);
+    color+=sun*through*(kind==1?base*.36:vec3(.014))*(accent+.21*grazing);
+  }
+  if((stone||kind==1)&&direct>0.){
+    float f0=kind==1?.51:.039;
+    float r=glossLobe(nn,v,toSun,finish.roughness);
+    color+=mix(vec3(1.),base,float(kind==1))*f0*r*direct*sun*5.2;
+  }
   vec2 screen=(projectionMatrix*viewMatrix*vec4(p,1.)).xy;
   screen=.5+.5*screen/(-(viewMatrix*vec4(p,1.)).z);
   screen.x=1.-screen.x;
-  if(kind==3){
+  if(kind==3&&pass!=5){
     float mirror=1.-step(1.2,floorR);
     float fresnel=.037+.26*pow(1.-abs(v.y),5.);
-    vec2 shift=vec2(fine,grit)*vec2(.009,.051)*(1.-mirror);
-    vec3 refl=texture2D(reflectedFloor,screen+shift).rgb;
+    vec2 shift=(nn.xz*.19+vec2(grit*.005,grit*.011))*(1.-mirror);
+    float mip=(1.-mirror)*clamp(2.+5.*(finish.roughness-.34),0.,4.);
+    vec3 refl=textureLod(reflectedFloor,screen+shift,mip).rgb;
+    fresnel*=1.-.86*finish.grout;
     if(p.z>19.)refl=min(refl,vec3(.29,.215,.142));
     color=mix(color,refl,fresnel);
     if(floorR<1.28){
@@ -410,27 +442,53 @@ void main(){
       vec3 glass=refl*.84+vec3(.0015)*light;
       color=mix(mix(glass,brass,max(rim,rib)),color,smoothstep(1.235-edgeAA,1.235+edgeAA,floorR));
     }
-    if(abs(abs(p.x)-bathCentre(p.xz))<1.14&&abs(abs(p.z)-8.5)<6.1){
+    if(liquidSurface){
       vec2 r=p.xz;
-      vec3 normal=waterNormal(r);
+      vec3 wave=elevation(r);
+      vec3 normal=normalize(vec3(wave.x,1.,wave.z));
       vec2 ripple=normal.xz;
-      vec3 water=texture2D(reflectedFloor,screen+ripple*vec2(.10,.24)).rgb;
-      vec2 drift=r+vec2(.013,.027)*seconds;
-      float thickness=clamp(210.+430.*noise(drift*.81+ripple*.18)+127.*noise(drift*2.7),0.,560.);
+      vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen);
+      float thickness=filmThickness(r,ripple);
       vec3 film=coating(abs(dot(v,normal)),thickness);
-      color=mix(bottom(r,v,normal,indirect),water,film);
+      color=mix(underWater(r,v,normal,wave.y,indirect),water,film);
     }
   }
   if(kind==4)color=texture2D(reflectedWall,screen).rgb*.88;
   if(kind==1){
     vec3 dir=reflect(-v,nn);
-    float sheen=pow(max(0.,dot(dir,normalize(vec3(9.3,15.,-7.5)-p))),10.);
-    color+=base*(.003+.013*pow(1.-abs(dot(v,nn)),3.)+sheen*opened*.68);
+    vec3 spec=normalize(vec3(9.3,15.,-7.5)-p);
+    float sheen=glossLobe(nn,v,spec,finish.roughness+.14);
+    float returnGloss=glossLobe(nn,v,normalize(vec3(-6.48,11.,-7.5)-p),.53);
+    color+=base*(.003+.013*pow(1.-min(1.,abs(dot(v,nn))),3.)+
+      (.11*pow(max(0.,dot(dir,spec)),12.)+.62*sheen+.23*returnGloss)*through);
   }
-  if(kind==7&&slit(p)>.5)color=well(p.xz-slitFoot-3.6*slope,-v,false);
+  if(kind==7){
+    vec2 q=p.xz-slitFoot-3.6*slope;
+    if(slit(p)>.5)color=well(q,-v,false);
+    if(abs(q.x-pilotCentre)<.17&&abs(q.y)<.1){
+      float aa=max(.0004,.5*length(fwidth(q)));
+      color+=sun*(2.+64.*solarRadiance(-v,.08))*
+        (1.-smoothstep(pilotRadius-aa,pilotRadius+aa,distance(q,pilotHole(q))))*min(1.,pilotRadius/aa);
+    }
+  }
   if(kind==2){
     float power=p.x>0.?bays.y:bays.x;
-    color=base*3.8*smoothstep(0.,1.,power);
+    color=base*smoothstep(0.,1.,power);
+    if(p.x>0.){
+      // A ground diffuser on edge-supported panels. Light spreads
+      // between the flutes and falls off near their opaque gaskets.
+      float seam=abs(fract((p.z+1.8)/1.8)-.5)*1.8;
+      float joint=1.-smoothstep(.006,.011+fwidth(p.z),seam);
+      float falloff=smoothstep(0.,.5,min(2.8-abs(p.y-2.9),5.4-abs(p.z)));
+      float rolloff=.66+.34*falloff;
+      float flutes=.88+.12*cos(3.14159*p.z/.225);
+      float grain=.009*noise(p.zy*157.)+.03*noise(p.zy*9.);
+      color*=(2.91*rolloff*flutes+grain)*(1.-.91*joint);
+    }else{
+      float z=1.45*round(p.z/1.45);
+      float off=length(-v.zy/min(-.01,v.x)-axis(z));
+      color*=2.6+7.5*(1.-smoothstep(.33,.56,off));
+    }
   }
   if(kind==5){
     vec2 q=p.xz-focus-15.*slope;
@@ -443,10 +501,40 @@ void main(){
       if(r>2.96)color*=.27;
 
       if(opening>0.&&aperture(q,.005)>.5)color=well(q,-v,true);
+      if(eclipse.z>0.&&r<eclipse.z*2.72){
+        vec2 hole=holeCentre(q);
+        float local=distance(q,hole);
+        float aa=max(.0004,.5*length(fwidth(q)));
+        color=vec3(.014,.011,.008)*(.63+.21*cos(r*43.)+.21*noise(p.xz*87.));
+        if(local<.031)color=vec3(.027,.017,.007);
+        color+=sun*(1.1+70.*solarRadiance(-v,.08))*(1.-smoothstep(bore-aa,bore+aa,local))*min(1.,bore/aa);
+        float axis=length(vec2(q.x*.85,q.y));
+        if(axis<.48)color=vec3(.082,.054,.024)*(.17+.5*abs(cos(axis*52.)));
+        if(axis<.22)color=vec3(.004,.006,.007);
+        if(axis<.053){
+          vec2 sunPoint=vec2(dot(-v,across),-v.z)/(field*max(.001,dot(-v,toSun)));
+          color=vec3(.039,.066,.082)+eclipse.w*sun*(.24+86.*solarDisc(sunPoint,.055));
+        }
+      }
     }
   }
-  vec4 path=atmosphere(ro,v,dist,opened);
-  color=color*transmission(ro,p)*path.a+path.rgb;
+  vec4 path=atmosphere(ro,v,dist,through);
+  vec3 front;
+  color=color*transmission(ro,p,front)*path.a+path.rgb;
+  if(pass==0&&front.x>0.&&ro.x<analyzer){
+    // Air to low-iron glass, s and p. The reflected view is clipped
+    // at this same plane, so it includes a reflection of the visitor.
+    float c=abs(v.x),g=sqrt(1.52*1.52+c*c-1.);
+    float rs=(c-g)/(c+g);
+    float rp=(2.3104*c-g)/(2.3104*c+g);
+    float f=.5*(rs*rs+rp*rp);
+    float atten=exp(-.022*length(ro-front));
+    color=mix(color,texture2D(reflectedGlass,screen).rgb*atten+path.rgb,f);
+  }
+  if(bays.x>.001){
+    float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+    color+=lanternAir(ro,-v,dist,jitter);
+  }
   gl_FragColor=vec4(color,1.);
 }`;
 
@@ -455,7 +543,7 @@ void main(){
 export const dustVertex = `
   uniform float seconds;
   uniform float pixelHeight;
-  varying vec3 p;
+  centroid varying vec3 p;
   varying float intensity;
   void main(){
     float phase=position.x*23.+position.z*137.;

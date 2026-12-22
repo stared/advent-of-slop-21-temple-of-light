@@ -1,6 +1,8 @@
+import { poolMesh } from './basin.ts';
+import { axisZ, fold, bend, facePoint, foldNormal, stop } from './crossing.ts';
 import * as T from 'three';
 import { Mason } from './vault.ts';
-import { bridgeX, entryZ, exitZ, returnPools, thresholds } from './route.ts';
+import { bridgeX, entryZ, exitZ, chamfer, returnPools, thresholds } from './route.ts';
 import { roof, eastWall } from './grating.ts';
 
 const dark = 0x343338,
@@ -8,6 +10,52 @@ const dark = 0x343338,
   slate = 0x656567,
   bronze = 0xad743c;
 const metal = 1;
+
+export const angleMirrors = [entryZ, exitZ].map((z, i) => {
+  const sign = i === 0 ? -1 : 1;
+  const centre = new T.Vector3(chamfer.x, 2, z + sign * chamfer.z);
+  const normal = new T.Vector3(-chamfer.dx, 0, -sign * chamfer.dz);
+  const heading = Math.atan2(normal.x, normal.z);
+  const width = chamfer.length - 0.19;
+  const height = 3.58;
+  const corners = [-height / 2, height / 2].flatMap((y) =>
+    [-width / 2, width / 2].map((x) =>
+      new T.Vector3(x, y, 0).applyAxisAngle(new T.Vector3(0, 1, 0), heading).add(centre),
+    ),
+  );
+  return { centre, heading, normal, width, height, corners, bounds: new T.Box3().setFromPoints(corners) };
+});
+
+function angles(m: Mason) {
+  angleMirrors.forEach(({ centre, heading, width: w, height: h }, i) => {
+    function place(g: T.BufferGeometry, x: number, y: number, d: number, c: number, kind = metal) {
+      m.add(g.translate(x, y, d).rotateY(heading), centre.x, centre.y, centre.z, c, kind);
+    }
+    place(new T.PlaneGeometry(w, h), 0, 0, 0, 0xbeb9b1, 7 + i);
+    place(new T.BoxGeometry(w + 0.19, h + 0.24, 0.16), 0, 0, -0.09, dark, 0);
+    for (const side of [-1, 1]) {
+      place(new T.BoxGeometry(0.058, h + 0.11, 0.084), (side * (w + 0.058)) / 2, 0, 0, bronze);
+      place(new T.BoxGeometry(w + 0.05, 0.058, 0.084), 0, (side * (h + 0.058)) / 2, 0, bronze);
+      place(new T.BoxGeometry(w + 0.24, 0.151, 0.22), 0, side * 1.927, 0, slate, 0);
+      for (const row of [-1, 1]) {
+        place(
+          new T.BoxGeometry(0.106, 0.285, 0.054),
+          (side * (w - 0.036)) / 2,
+          row * (h / 2 - 0.186),
+          0.039,
+          bronze,
+        );
+        place(
+          new T.CylinderGeometry(0.026, 0.026, 0.031, 8).rotateX(Math.PI / 2),
+          (side * (w - 0.037)) / 2,
+          row * (h / 2 - 0.185),
+          0.077,
+          dark,
+        );
+      }
+    }
+  });
+}
 
 function hallEnds(m: Mason, f: Mason) {
   for (const north of [true, false]) {
@@ -54,7 +102,6 @@ function paving(m: Mason, f: Mason) {
   // The reflecting basins stop short of the light. The entire spectrum
   // falls onto one unbroken, walkable limestone surface.
   for (const [x, z, w, d] of returnPools) {
-    f.slab(x, z, w * 2, d * 2, 0x293d41, 3);
     for (const s of [-1, 1]) {
       m.box(x + s * w, 0.094, z, 0.14, 0.188, 2 * d, slate);
       m.box(x, 0.094, z + s * d, 2 * w + 0.14, 0.188, 0.14, slate);
@@ -71,12 +118,79 @@ function paving(m: Mason, f: Mason) {
   f.slab(34, roof.z, 36, 15, 0xbcb29f);
 }
 
+// A skew opening follows the reflected sunbeam through 3.5 m of stone.
+function passage(m: Mason, f: Mason, material: T.Material) {
+  const { east, west, aperture, ceiling, shutterX } = fold;
+  const centre = axisZ(east);
+  const a = centre - aperture,
+    b = centre + aperture;
+  m.box(15.85, 11, (-73 + a) / 2, 0.3, 22, 73 + a, slate);
+  m.box(15.85, 11, (-16 + b) / 2, 0.3, 22, -16 - b, slate);
+  m.box(15.85, (22 + ceiling) / 2, centre, 0.3, 22 - ceiling, aperture * 2, slate);
+  function slope(g: T.BufferGeometry, x: number) {
+    const p = g.attributes.position!;
+    for (let i = 0; i < p.count; i++) p.setZ(i, p.getZ(i) + axisZ(x + p.getX(i)));
+    g.computeVertexNormals();
+    return g;
+  }
+  const mid = (east + west) * 0.5,
+    length = east - west;
+  const slab = new T.PlaneGeometry(length, aperture * 2).rotateX(-Math.PI / 2);
+  f.add(slope(slab, mid), mid, 0, 0, 0x57524d, 2);
+  m.add(slope(new T.BoxGeometry(length, 0.22, aperture * 2), mid), mid, ceiling + 0.11, 0, dark);
+  for (const s of [-1, 1]) {
+    const edge = s * (aperture + 0.08);
+    m.add(slope(new T.BoxGeometry(length, ceiling, 0.16), mid), mid, ceiling / 2, edge, stone);
+    m.add(slope(new T.BoxGeometry(length, 0.16, 0.12), mid), mid, 0.08, edge - 0.084 * s, dark);
+    m.box(east + 0.04, ceiling / 2, centre + edge, 0.12, ceiling, 0.16, dark);
+    m.box(east + 0.11, ceiling / 2, centre + edge, 0.04, ceiling, 0.045, bronze, metal);
+  }
+  m.box(east + 0.09, ceiling + 0.13, centre, 0.18, 0.26, 2 * aperture + 0.32, stone);
+  m.tread(stop);
+  const gate = new Mason();
+  gate.add(slope(new T.BoxGeometry(0.24, ceiling, aperture * 2), shutterX), shutterX, ceiling / 2, 0, slate);
+  for (const y of [0.08, 0.17, ceiling - 0.08]) {
+    gate.add(slope(new T.BoxGeometry(0.285, 0.058, aperture * 2), shutterX), shutterX, y, 0, bronze, metal);
+  }
+  return gate.mesh(material);
+}
+
+function heliostat(m: Mason) {
+  const u = fold.halfWidth,
+    v = fold.halfLength;
+  const points = [facePoint(-u, -v), facePoint(u, -v), facePoint(u, v), facePoint(-u, v)];
+  const face = new T.BufferGeometry().setFromPoints(points);
+  face.setIndex([0, 2, 1, 0, 3, 2]);
+  face.computeVertexNormals();
+  m.add(face, 0, 0, 0, 0xeeeeeb, 5);
+  // A low cantilever stays inside the mirror's own shadow and leaves
+  // the full return bundle clear above the pedestrian opening.
+  const cantilever = new T.Vector3(20.64, 2.24, bend.z - 0.22);
+  m.tube(new T.Vector3(16, 2.24, cantilever.z), cantilever, 0.128, dark);
+  m.box(16.08, 2.24, cantilever.z, 0.2, 1.08, 0.46, bronze, metal);
+  for (const s of [-1, 1]) {
+    const outer = facePoint(-u - 0.025, s * (v + 0.022));
+    const inner = facePoint(u + 0.025, s * (v + 0.022));
+    m.tube(outer, inner, 0.021, bronze);
+    m.tube(facePoint(s * (u + 0.025), v + 0.022), facePoint(s * (u + 0.025), -v - 0.022), 0.019, dark);
+    const anchor = facePoint(-0.48, 0.71 * s).addScaledVector(foldNormal, -0.101);
+    const boss = facePoint(0.46, 0.71 * s).addScaledVector(foldNormal, -0.101);
+    m.tube(anchor, boss, 0.078, dark);
+    m.tube(anchor, facePoint(-0.48, 0.71 * s), 0.051, bronze);
+    m.tube(boss, facePoint(0.46, 0.71 * s), 0.051, bronze);
+    m.tube(anchor, cantilever, 0.044, dark);
+    m.tube(boss, cantilever, 0.044, dark);
+  }
+}
+
 export function cloister(mat: T.Material) {
   const m = new Mason(),
     f = new Mason();
   hallEnds(m, f);
+  angles(m);
   paving(m, f);
-  m.box(15.85, 11, roof.z, 0.3, 22, 57, slate);
+  const shutter = passage(m, f, mat);
+  heliostat(m);
   m.box(eastWall + 0.15, 11, roof.z, 0.3, 22, 57, 0xd4cbbc);
   for (const s of [-1, 1]) {
     // Stepped transverse arches die into the sides before the grating.
@@ -127,5 +241,7 @@ export function cloister(mat: T.Material) {
     0xffffff,
     4,
   );
-  return { structure: m.mesh(mat), floor: f.mesh(mat) };
+  const floor = f.mesh(mat);
+  for (const [x, z, w, d] of returnPools) floor.add(poolMesh(mat, x, z, w * 2, d * 2));
+  return { structure: m.mesh(mat), floor, shutter };
 }

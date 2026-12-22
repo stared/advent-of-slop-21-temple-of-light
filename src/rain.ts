@@ -1,3 +1,4 @@
+import { foldLight, dropletLight } from './fold.ts';
 import * as T from 'three';
 import { lens, sheet, head, speed, gravity, throwDistance, scanExtent, farScale, flight } from './scan.ts';
 
@@ -128,6 +129,8 @@ void main(){
 }`;
 const sheetFragment =
   rainOptics +
+  foldLight +
+  dropletLight +
   `
 varying vec3 world;
 void main(){
@@ -147,6 +150,20 @@ void main(){
   float captured=intercepted();
   vec3 water=(vec3(.002,.0017,.0013)+vec3(.18,.50,.63)*.025*captured)*density;
   water+=laser*(3.25*line+.009*captured+localSpill(world.xy))*scattering*density;
+  if(lift>2.){
+    vec2 nearest=vec2(clamp(world.x,-4.65,-.84),3.55);
+    float d2=dot(world.xy-nearest,world.xy-nearest);
+    water+=daylightColour*density*smoothstep(2.42,4.62,lift)*(.004+.024/(1.+d2*.156));
+  }
+  if(lift>2.&&abs(world.y-turn.y)<1.56){
+    float white=linkLight(world);
+    if(white>.001){
+      float escape=escapeFactor(3.5*d,v.z);
+      float incidence=dot(sunlightIntoRain,v);
+      vec3 scattering=bow(v)+vec3(.018+.005*forward(incidence,.66));
+      water+=scattering*white*escape*density*8.6;
+    }
+  }
   water*=exp(-.019*length(eyeRay));
   gl_FragColor=vec4(water,opacity);
 }`;
@@ -172,6 +189,7 @@ void main(){
 }`;
 const sprayFragment =
   rainOptics +
+  foldLight +
   `
 varying float bright,age;
 varying vec3 world;
@@ -179,7 +197,7 @@ void main(){
   float radius=2.*length(gl_PointCoord-.5);
   float strength=bright*pow(max(0.,1.-radius),1.7);
   float line=scanning(world);
-  gl_FragColor=vec4((vec3(.0009,.0007,.00045)+laser*(.043*intercepted()+line*12.))*strength,1.);
+  gl_FragColor=vec4((vec3(.0009,.0007,.00045)+daylightColour*(linkLight(world)*.144+smoothstep(2.42,4.62,lift)*.009)+laser*(.043*intercepted()+line*12.))*strength,1.);
 }`;
 
 // A cloud of short-lived droplets leaves the pool with an upward velocity.
@@ -199,11 +217,12 @@ void main(){
 }`;
 const splashFragment =
   rainOptics +
+  foldLight +
   `
 varying float splash;
 void main(){
   float radius=2.*length(gl_PointCoord-.5);
-  gl_FragColor=vec4((vec3(.0019,.0015,.0009)+vec3(.20,.64,.76)*intercepted()*.053)*splash*max(0.,1.-radius),1.);
+  gl_FragColor=vec4((vec3(.0019,.0015,.0009)+daylightColour*smoothstep(2.42,4.62,lift)*.041+vec3(.20,.64,.76)*intercepted()*.053)*splash*max(0.,1.-radius),1.);
 }`;
 
 export function waterCurtain(geometry: T.BufferGeometry, uniforms: Record<string, T.IUniform>) {

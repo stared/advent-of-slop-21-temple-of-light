@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { detector, mask, pairSource, elevation } from './pairs.ts';
-import type { VisitorPose } from './pairs.ts';
 
 // Two phosphor spots are driven by one coincidence. The infrared paths
 // themselves contribute no radiance to the view.
@@ -37,7 +36,8 @@ void main(){
   float point=exp(-1.90*d2)+.052*exp(-.13*d2);
   gl_FragColor=vec4(tint*(cool*.68+hot*4.8)*brightness*point,1.);
 }`;
-export function coincidences(uniforms: Record<string, T.IUniform>) {
+export function coincidences(uniforms: Record<string, T.IUniform>, person: T.Group) {
+  const prepare = mask(person);
   const events = new Float32Array(slots * 2 * 3);
   const buffer = new T.InstancedBufferAttribute(events, 3);
   buffer.setUsage(T.DynamicDrawUsage);
@@ -57,19 +57,39 @@ export function coincidences(uniforms: Record<string, T.IUniform>) {
   const image = new T.Mesh(geo, mat);
   image.frustumCulled = false;
   image.renderOrder = 10;
+  // Capture the same live events orthographically for their return in
+  // the relay glass. A minified view averages many phosphor sites.
+  const r = detector.radius;
+  const screen = new T.WebGLRenderTarget(1024, 1024, {
+    type: T.HalfFloatType,
+    depthBuffer: false,
+    generateMipmaps: true,
+    minFilter: T.LinearMipmapLinearFilter,
+  });
+  const axial = new T.OrthographicCamera(-r, r, r, -r, 0.1, 24);
+  axial.position.set(0, detector.launch, detector.sourceZ);
+  axial.lookAt(0, detector.height, detector.z);
+  function capture(renderer: T.WebGLRenderer) {
+    const pixelHeight = mat.uniforms.pixelHeight!;
+    const before = pixelHeight.value;
+    pixelHeight.value = 1e5;
+    renderer.setRenderTarget(screen);
+    renderer.render(image, axial);
+    pixelHeight.value = before;
+  }
   const emit = pairSource();
   let total = 0,
     energy = 0,
     waiting = -Math.log(1 - Math.random());
   geo.instanceCount = 0;
-  function count(dt: number, visitor: VisitorPose) {
+  function count(dt: number) {
     time.value += dt;
     const t = time.value;
     const phase = t % 52;
     const gain = T.MathUtils.smootherstep(phase, 2.4, 13.8) * (1 - T.MathUtils.smootherstep(phase, 42, 50));
     const rate = 4.2 + 1850 * gain;
     waiting -= dt * rate;
-    const accepts = mask(visitor);
+    const accepts = prepare();
     let writes = 0;
     while (waiting <= 0) {
       const timestamp = t + waiting / rate;
@@ -91,5 +111,5 @@ export function coincidences(uniforms: Record<string, T.IUniform>) {
     }
     return energy;
   }
-  return { image, count };
+  return { image, count, capture, screen: screen.texture };
 }

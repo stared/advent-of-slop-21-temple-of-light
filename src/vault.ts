@@ -1,7 +1,8 @@
+import { axisZ, fold, wetStop } from './crossing.ts';
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pool, channel, thresholds, type Footprint } from './route.ts';
-import { detector, elevation } from './pairs.ts';
+import { detector, elevation, relay, sag } from './pairs.ts';
 import { plumbing } from './guides.ts';
 import { lens, sheet, head, absorber } from './scan.ts';
 
@@ -21,6 +22,7 @@ export const finish = {
   black: 7,
   display: 8,
   optical: 9,
+  relay: 10,
 };
 const { metal, paving, water, glass } = finish;
 
@@ -96,6 +98,11 @@ function basin(m: Mason, f: Mason, rect: Footprint, halfWidth: number, south: nu
     m.box(s * x, 0.189, z, 0.094, 0.012, 2 * d + 0.19, bronze, metal);
     m.box(0, 0.092, z + s * d, x * 2, 0.184, 0.21, dark);
     m.box(0, 0.189, z + s * d, x * 2, 0.012, 0.094, bronze, metal);
+    // A pale arris picks up the return from the sheet at a grazing angle.
+    if (z > -42) {
+      m.box(0, 0.177, z + s * (d + 0.074), x * 2 + 0.16, 0.035, 0.092, limestone);
+      m.box(s * (x + 0.074), 0.177, z, 0.092, 0.035, 2 * d, limestone);
+    }
     // A deeply recessed drainage channel with a brass lip.
     m.box(s * (x + 0.22), 0.004, z, 0.15, 0.008, 2 * d, iron, metal);
     for (let i = -Math.floor(d / 0.16); i <= d / 0.16; i++) {
@@ -151,12 +158,26 @@ function rainVault(m: Mason, f: Mason) {
     }
   }
   for (const s of [-1, 1]) {
-    m.box(s * 12.59, spring * 0.5, -37.5, 0.18, spring, 23, dark);
-    m.box(s * 12.36, 0.42, -37.5, 0.39, 0.84, 23, concrete);
+    const wall = (low: number, high: number) => {
+      const centre = (low + high) * 0.5,
+        span = high - low;
+      m.box(s * 12.59, spring * 0.5, centre, 0.18, spring, span, dark);
+      m.box(s * 12.36, 0.42, centre, 0.39, 0.84, span, concrete);
+      for (let y = 0; y < 5; y++) m.box(s * 12.28, 0.97 + y * 0.09, centre, 0.19, 0.05, span, iron, metal);
+    };
+    if (s < 0) wall(-49, -26);
+    else {
+      const mid = axisZ(fold.west);
+      wall(-49, mid - fold.aperture);
+      wall(mid + fold.aperture, -26);
+      m.box(12.59, (spring + fold.ceiling) / 2, mid, 0.18, spring - fold.ceiling, 2 * fold.aperture, dark);
+      for (const end of [-1, 1]) {
+        const side = mid + end * (fold.aperture + 0.024);
+        m.box(12.39, 2.52, side, 0.24, 5.04, 0.048, bronze, metal);
+      }
+    }
     m.box(s * 12.36, spring, -37.5, 0.44, 0.28, 23, concrete);
     m.box(s * 12.13, spring - 0.08, -37.5, 0.042, 0.062, 23, bronze, metal);
-    // The intake slots sit just above the two water returns.
-    for (let y = 0; y < 5; y++) m.box(s * 12.28, 0.97 + y * 0.09, -37.5, 0.19, 0.05, 23, iron, metal);
     m.box(s * 11.68, 2, -49.5, 1.64, 4, 1, dark);
     for (const x of [6.76, 10.84]) {
       m.box(s * x, 2.1, -48.96, 0.21, 4.2, 0.3, concrete);
@@ -187,6 +208,7 @@ function rainVault(m: Mason, f: Mason) {
       );
   }
   basin(m, f, pool, 12.5, -26, -49);
+  m.tread(wetStop);
 }
 
 export function vaults(material: T.ShaderMaterial) {
@@ -314,13 +336,33 @@ function buildDetector(m: Mason, f: Mason) {
     [0.62, 0.9, 0.42, iron],
     [0.26, 0.48, 0.42, iron],
     [0.16, 0.33, 0.365, bronze],
-    [0.012, 0.17, 0.31, iron],
+    [sag + 0.012, 0.17, 0.391, iron],
   ] as const)
     m.tube(at(begin), at(end), rad, c, metal, 64);
   // The violet pump is visible at a shielded inspection port upstream
   // of the filter. The outward face of the IR relay remains dark.
   m.tube(at(0.48), at(0.62), 0.276, 0x433552, finish.optical, 64);
-  m.tube(at(0), at(0.028), 0.234, 0x192331, metal, 64);
+  const sphere = new T.SphereGeometry(
+    relay.curvature,
+    96,
+    24,
+    0,
+    Math.PI * 2,
+    0,
+    Math.asin(relay.radius / relay.curvature),
+  );
+  const centre = at(relay.curvature);
+  sphere.rotateX(elevation - Math.PI / 2);
+  m.add(sphere, centre.x, centre.y, centre.z, 0x1c1c25, finish.relay);
+  for (const [d, r, t, c] of [
+    [sag, 0.377, 0.013, bronze],
+    [sag + 0.035, 0.395, 0.009, iron],
+    [0.144, 0.392, 0.013, bronze],
+    [0.216, 0.369, 0.012, iron],
+  ] as const) {
+    const mount = at(d);
+    m.add(rotate(new T.TorusGeometry(r, t, 8, 96)), mount.x, mount.y, mount.z, c, metal);
+  }
   m.tube(at(0.418), at(0.466), 0.438, bronze, metal, 64);
   m.tube(at(0.63), at(0.668), 0.438, bronze, metal, 64);
   for (const s of [-1, 1]) {

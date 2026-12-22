@@ -1,3 +1,4 @@
+import { finishes } from './finishes.ts';
 import * as T from 'three';
 import { thresholds, crosses } from './route.ts';
 import { Mason } from './vault.ts';
@@ -127,7 +128,8 @@ const vector = (v: T.Vector3) =>
     .join(',') +
   ')';
 const fragment = `
-varying vec3 p,n;
+centroid varying vec3 p;
+varying vec3 n;
 varying vec4 surface;
 uniform vec3 eye;
 uniform mat4 projectionMatrix;
@@ -144,6 +146,7 @@ const float sourceR=${lampRadius};
 const float targetR=${globeRadius};
 const float pathLength=${(2 * major).toFixed(2)};
 
+${finishes}
 float hash(vec2 q){return texture2D(grain,q/512.).r-.5;}
 float bell(float r,float w){return exp(-r*r/(w*w));}
 float irradiance(vec3 at,vec3 q,vec3 normal,float r){
@@ -153,20 +156,22 @@ float irradiance(vec3 at,vec3 q,vec3 normal,float r){
 
 vec3 stone(vec3 q,vec3 nn,vec3 view,int kind,vec3 base){
   vec2 uv=abs(nn.y)>.68?q.xz:abs(nn.x)>.68?q.zy:q.xy;
-  float noise=hash(uv*1.6)*.35+hash(uv*6.)*.23+hash(uv*37.)*.3+hash(uv*231.)*.29;
-  float seam=1.;
-  if(kind==0||kind==2){
-    vec2 tile=vec2(2.,1.5);
-    vec2 edge=abs(fract(uv/tile+.5)-.5)*tile;
-    float joint=min(edge.x,edge.y);
-    seam=.22+.78*smoothstep(.002,.006+length(fwidth(uv))*.6,joint);
-  }
+  Finish finish=Finish(vec3(1.),0.,.6,0.);
+  if(kind==0||kind==2)finish=limestone(uv,vec2(2.,1.5),kind==2?.96:.17,1.);
+  if(kind==1||kind==4)finish=bronze(uv);
+  nn=relief(q,nn,finish.height);
+  base*=finish.colour;
   float occ=nn.y>.64?.31+.69*smoothstep(.02,.53,length(q.xz-eye.xz)):.36+.64*smoothstep(0.,1.28,q.y);
   vec3 light=ambient*(.052+.33*flux);
   light+=white*(.62*flux*irradiance(source,q,nn,2.4)+1.14*received*irradiance(target,q,nn,2.7));
   light+=white*flux*.24*irradiance(vec3(-28.,9.2,clamp(q.z,-65.,-49.)),q,nn,4.7);
   light+=vec3(.84,.338,.11)*smoothstep(3.,11.,pipes)*.36*irradiance(vec3(-11.,2.7,-57.),q,nn,3.8);
-  vec3 colour=(1.+noise)*base*seam*light*occ;
+  vec3 colour=base*light*occ;
+  if(kind==1){
+    vec3 incoming=normalize(target-q);
+    float falloff=4./(4.+dot(q-target,q-target));
+    colour+=base*white*received*falloff*glossLobe(nn,view,incoming,.44);
+  }
   if(kind==1||kind==4)colour+=white*(.016+.08*flux)*pow(1.-abs(dot(view,nn)),3.);
   return colour;
 }
@@ -257,8 +262,9 @@ float sphere(vec3 q,vec3 d,vec3 at,float radius){
   return det<0.?1.e4:-k-sqrt(det);
 }
 float box(vec3 q,vec3 d,vec3 origin,vec3 extent){
-  vec3 a=(origin-q)/(d+vec3(.0000001));
-  vec3 b=abs(extent/(d+vec3(.0000001)));
+  vec3 inv=mix(vec3(-1.),vec3(1.),greaterThanEqual(d,vec3(0.)))/max(abs(d),vec3(.0000001));
+  vec3 a=(origin-q)*inv;
+  vec3 b=extent*abs(inv);
   vec3 lo=a-b,hi=a+b;
   float near=max(lo.x,max(lo.y,lo.z));
   return near>0.&&near<min(hi.x,min(hi.y,hi.z))?near:1.e4;
@@ -267,8 +273,12 @@ float box(vec3 q,vec3 d,vec3 origin,vec3 extent){
 // Trace the second leg from the actual curved silver surface. Intersect
 // the enclosing stone, the two foci and the visitor's coat and square mask.
 vec3 reflected(vec3 q,vec3 d){
-  vec3 bound=vec3(-28.,6.,-57.)+sign(d)*vec3(11.,6.,15.);
-  vec3 t=(bound-q)/(d+vec3(.0000001));
+  // The reflecting patch lies inside this chamber. Take the positive
+  // exit along each axis and leave parallel faces at infinity. Adding
+  // epsilon to a signed slope can send a grazing ray behind the eye.
+  vec3 room=vec3(11.,6.,15.);
+  vec3 gap=room-sign(d)*(q-vec3(-28.,6.,-57.));
+  vec3 t=gap/max(abs(d),vec3(.0000001));
   float farClip=min(t.x,min(t.y,t.z));
   vec3 nn=-sign(d)*step(t,vec3(farClip));
   vec3 hit=q+d*farClip;
@@ -297,6 +307,7 @@ void main(){
   float dist=length(ro-p);
   vec3 nn=normalize(n)*(gl_FrontFacing?1.:-1.);
   int kind=int(surface.w+.5);
+  if(kind==11)kind=1;
   vec3 colour=stone(p,nn,view,kind,surface.rgb);
   if(kind==3){
     vec3 radial=(p-${vector(centre)})/vec3(${minor * minor},${minor * minor},${major * major});
@@ -315,7 +326,7 @@ void main(){
     vec4 clip=projectionMatrix*viewMatrix*vec4(p,1.);
     vec2 uv=.5+.5*clip.xy/clip.w;
     uv.x=1.-uv.x;
-    vec3 image=texture2D(reflectedFloor,uv+vec2(.002,.011)*hash(p.xz*32.)).rgb;
+    vec3 image=textureLod(reflectedFloor,uv+vec2(.002,.011)*hash(p.xz*32.),1.6).rgb;
     colour=mix(colour,image,.044+.44*pow(1.-abs(view.y),5.));
   }
   colour=mix(ambient*(.031+.15*flux),colour,exp(-.023*dist));

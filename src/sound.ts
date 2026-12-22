@@ -1,6 +1,8 @@
+import { fold, axisZ } from './crossing.ts';
 import { MathUtils, Vector3, type PerspectiveCamera } from 'three';
 import { arches, span, launchHeight, schedule, filled } from './jet.ts';
-import { flight, sheet } from './scan.ts';
+import { flight, sheet, rainFlux } from './scan.ts';
+import { pivot, pupil } from './eclipse.ts';
 
 // A short contact between metal parts excites several damped resonances.
 function strike(ctx: AudioContext, modes: number[]) {
@@ -73,12 +75,15 @@ function impacts(ctx: AudioContext, rate: number, seconds: number, maxRadius: nu
 export function acoustics(camera: PerspectiveCamera) {
   const ctx = new AudioContext();
   const output = ctx.createGain();
+  output.gain.value = 1.48;
   output.connect(ctx.destination);
   const passage = room(ctx, output, 0.012, 0.85);
   const hall = room(ctx, output, 0.052, 3.8);
   const latch = strike(ctx, [146, 217, 363, 573, 928, 1411]);
   const stop = strike(ctx, [68, 96, 123, 194, 313]);
   const iris = strike(ctx, [189, 281, 464, 769, 1252]);
+  const bearing = strike(ctx, [53, 81, 117, 185, 259, 375, 714]);
+  const detent = strike(ctx, [253, 415, 623, 1094, 1792]);
   const active = new Map<PannerNode, Vector3>();
   const relative = new Vector3();
 
@@ -96,11 +101,33 @@ export function acoustics(camera: PerspectiveCamera) {
     send.gain.value = 0.41;
     source.connect(send).connect(hall);
     let loop: AudioBufferSourceNode | undefined;
+    const apparent = point.clone();
     return (clock: number, transmission: number) => {
-      const heard = clock - camera.position.distanceTo(point) / 343;
+      const ear = camera.position;
+      let distance = ear.distanceTo(point);
+      apparent.copy(point);
+      if (jet < 0 && ear.x > fold.shutterX && transmission > 0) {
+        // A direct path through the opening is unchanged. For a hidden
+        // source, localize the sound at the nearest edge of the opening
+        // and use the broken path for delay and geometric spreading.
+        const t = (fold.shutterX - ear.x) / (point.x - ear.x);
+        apparent.lerpVectors(ear, point, t);
+        const mid = axisZ(fold.shutterX);
+        apparent.z = MathUtils.clamp(apparent.z, mid - fold.aperture, mid + fold.aperture);
+        distance = ear.distanceTo(apparent) + apparent.distanceTo(point);
+        transmission *= Math.max(source.refDistance, ear.distanceTo(apparent)) / distance;
+      }
+      const heard = clock - distance / 343;
       const age = heard - arrival;
       if (jet >= 0 && !filled(heard, jet, schedule[jet]!.duration)) transmission = 0;
-      const gain = volume * transmission * MathUtils.smoothstep(age, 0, buffer === rain ? 1.3 : 0.21);
+      // Acoustic power follows the number of impacts. Average over the
+      // span of each source before converting power to pressure.
+      const x = point.x;
+      const power =
+        jet < 0
+          ? (rainFlux(x - 0.5, age) + 2 * rainFlux(x, age) + rainFlux(x + 0.5, age)) * 0.25
+          : MathUtils.smoothstep(age, 0, 0.21);
+      const gain = volume * transmission * Math.sqrt(power);
       if (!loop) {
         if (!gain) return;
         loop = ctx.createBufferSource();
@@ -108,19 +135,30 @@ export function acoustics(camera: PerspectiveCamera) {
         loop.loop = true;
         loop.playbackRate.value = 0.945 + 0.11 * Math.random();
         loop.connect(level);
-        active.set(source, point);
+        active.set(source, apparent);
         loop.start(0, Math.random() * buffer.duration);
       }
       level.gain.setTargetAtTime(gain, ctx.currentTime, 0.055);
     };
   }
-  const falls = [-3.68, 0, 3.68].map((x) => wet(new Vector3(x, 0.08, sheet.z), rain, flight(0), 0.24));
+  const falls = Array.from({ length: 7 }, (_, i) =>
+    wet(new Vector3((i - 3) * 1.5, 0.08, sheet.z), rain, flight(0), 0.161),
+  );
   const mouths = arches.map(({ z }, i) =>
     wet(new Vector3(span / 2, launchHeight, z), drops, schedule[i]!.delay + schedule[i]!.duration, 0.07, i),
   );
-  function water(flow: number, pipes: number) {
+  function water(flow: number, pipes: number, lift: number) {
     const depth = camera.position.x > 14 ? 0 : -camera.position.z;
-    const gate = MathUtils.smoothstep(depth, 16, 27) * (1 - MathUtils.smoothstep(depth, 48, 55));
+    const via =
+      MathUtils.smoothstep(lift, 0, 4) *
+      (1 - MathUtils.smoothstep(camera.position.x, 12, 30)) *
+      (1 - MathUtils.smoothstep(Math.abs(camera.position.z + 48), 3, 13));
+    const gate = Math.max(
+      via * 0.72,
+      MathUtils.smoothstep(-camera.position.z, 16, 27) *
+        (1 - MathUtils.smoothstep(-camera.position.z, 48, 55)) *
+        (1 - MathUtils.smoothstep(camera.position.x, 12.5, 15)),
+    );
     const sideDoor = 1 - 0.96 * MathUtils.smoothstep(-camera.position.x, 12, 20);
     const tunnel =
       sideDoor * MathUtils.smoothstep(depth, 45, 51) * (1 - MathUtils.smoothstep(depth, 63.5, 72));
@@ -166,17 +204,35 @@ export function acoustics(camera: PerspectiveCamera) {
   return {
     listen,
     water,
+    relay(x: number, z: number) {
+      contact(detent, new Vector3(x, 0.04, z), 0.054, hall);
+    },
     release() {
       contact(latch, new Vector3(0, 3.1, 19.5), 0.28, passage);
     },
     settle() {
       for (const side of [-1, 1]) contact(stop, new Vector3(side * 2.1, 0.2, 19.5), 0.095, passage);
     },
+    waterGate(seated: boolean, high: boolean) {
+      contact(
+        seated ? bearing : latch,
+        new Vector3(fold.shutterX, high ? 5.1 : 0.15, axisZ(fold.shutterX)),
+        seated ? 0.34 : 0.24,
+        hall,
+      );
+    },
     east(end: boolean) {
       contact(end ? stop : latch, new Vector3(15.3, 2.1, -11), end ? 0.105 : 0.25, hall);
     },
     north(end: boolean) {
       contact(end ? stop : latch, new Vector3(0, 2.1, -19.3), end ? 0.105 : 0.25, hall);
+    },
+    hood(uncap: boolean) {
+      contact(uncap ? detent : iris, pupil, uncap ? 0.43 : 0.61, hall);
+    },
+    trunnion(seated: boolean) {
+      const offset = new Vector3(0, 0, (seated ? -1 : 1) * 2.68);
+      contact(seated ? bearing : latch, pivot.clone().add(offset), seated ? 0.71 : 0.38, hall);
     },
     shift() {
       contact(latch, new Vector3(11.37, 15, -7.5), 0.58, hall);

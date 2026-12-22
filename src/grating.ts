@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { sunlight } from './eclipse.ts';
 
 // A transmission grating on a horizontal roof. Lines run north-south.
 // The only propagating orders from 380 to 740 nm are 0 and +1.
@@ -58,8 +59,27 @@ export function spectralIntegral() {
   return data;
 }
 
+// Every point on the visible crescent changes the incidence angle.
+// Convolve the antiderivative with the corresponding wavelength shifts.
+export function solarSpectrum() {
+  const source = spectralIntegral();
+  const data = new Float32Array(source.length);
+  for (const s of sunlight) {
+    const shift = roof.period * (s.x / Math.hypot(s.x, 1, s.y) - incidence);
+    for (let j = 0; j <= high - low; j++) {
+      const sample = T.MathUtils.clamp(j + shift, 0, high - low);
+      const a = Math.min(Math.floor(sample), high - low - 1);
+      for (let channel = 0; channel < 3; channel++) {
+        const i = 4 * a + channel;
+        data[4 * j + channel]! += T.MathUtils.lerp(source[i]!, source[i + 4]!, sample - a) / sunlight.length;
+      }
+    }
+  }
+  return data;
+}
+
 export function spectrum() {
-  const table = new T.DataTexture(spectralIntegral(), high - low + 1, 1, T.RGBAFormat, T.FloatType);
+  const table = new T.DataTexture(solarSpectrum(), high - low + 1, 1, T.RGBAFormat, T.FloatType);
   table.needsUpdate = true;
   return table;
 }

@@ -1,3 +1,4 @@
+import * as T from 'three';
 // Type II e -> o + e with a normally incident plane wave and narrowband
 // filtering at degeneracy. Lengths inside the crystal are in micrometres.
 export const pump = 0.405;
@@ -13,6 +14,11 @@ export const detector = {
   angularGain: 1.92,
   pitch: 0.012,
 };
+
+// The front surface of the relay is a convex visible-reflecting filter.
+// The output point in the geometric model is its on-axis vertex.
+export const relay = { curvature: 0.96, radius: 0.372 };
+export const sag = relay.curvature - Math.sqrt(relay.curvature ** 2 - relay.radius ** 2);
 
 export function indices(wavelength: number) {
   const u = wavelength * wavelength;
@@ -84,79 +90,34 @@ export function pairSource(random = Math.random) {
   };
 }
 
-export type VisitorPose = { x: number; z: number; yaw: number; leg: number };
-
-// Test an actual ray segment against boxes in the visitor's local frame.
-// The long coat is approximated by a pair of overlapping boxes.
-export function mask(visitor: VisitorPose) {
-  const { x, z, yaw, leg } = visitor;
-  const c = Math.cos(yaw),
-    s = Math.sin(yaw);
-  const sx = -x * c - (detector.sourceZ - z) * s;
-  const sz = -x * s + (detector.sourceZ - z) * c;
-  const sy = detector.launch;
-  function blocks(dx: number, offset: number) {
-    const dy = lift + cos * offset;
-    const distance = axial - sin * offset;
-    if (dy > 1.86 - sy || z < detector.z - 0.55 || z > detector.sourceZ) return false;
-    const k = (detector.sourceZ - z) / distance;
-    if (Math.abs(dx * k - x) > 0.71 || sy + dy * k > 2.1) return false;
-    const vx = dx * c + distance * s;
-    const vz = dx * s - distance * c;
-    function slab(
-      a: number,
-      b: number,
-      w: number,
-      h: number,
-      d: number,
-      ox = 0,
-      y = sy,
-      z = sz,
-      vy = dy,
-      vzLocal = vz,
-    ) {
-      let low = 0,
-        high = 1;
-      // The x and z origin in a box relative to its centre.
-      function clip(p: number, v: number, half: number) {
-        if (Math.abs(v) < 1e-10) return Math.abs(p) <= half;
-        const mid = -p / v,
-          delta = half / Math.abs(v);
-        low = Math.max(low, mid - delta);
-        high = Math.min(high, mid + delta);
-        return low < high;
-      }
-      return clip(sx - ox, vx, w) && clip(y - a, vy, h) && clip(z - b, vzLocal, d);
+// A pair is counted only if both segments reach the sensor. Use the
+// moving coat, faceplate and feet that cast the visible shadows. An
+// enclosing volume rejects rays wholly outside the visitor beforehand.
+export function mask(person: T.Group) {
+  const origin = new T.Vector3(0, detector.launch, detector.sourceZ);
+  const ray = new T.Raycaster(origin);
+  const hits: T.Intersection[] = [];
+  const low = new T.Vector3(),
+    high = new T.Vector3();
+  const bounds = new T.Box3(low, high);
+  return function prepare(): (dx: number, dy: number) => boolean {
+    const { x, z } = person.position;
+    if (z < detector.z - 0.7 || z > detector.sourceZ + 0.7 || Math.abs(x) > detector.radius + 0.7)
+      return () => true;
+    person.updateMatrixWorld(true);
+    low.set(x - 0.72, 0, z - 0.72);
+    high.set(x + 0.72, 2, z + 0.72);
+    function blocks(dx: number, offset: number) {
+      const dy = lift + cos * offset;
+      if (dy > high.y - detector.launch) return false;
+      const direction = ray.ray.direction.set(dx, dy, -axial + sin * offset);
+      ray.far = direction.length();
+      direction.normalize();
+      if (!ray.ray.intersectsBox(bounds)) return false;
+      hits.length = 0;
+      ray.intersectObject(person, true, hits);
+      return hits.length !== 0;
     }
-    if (
-      slab(1.63, -0.02, 0.216, 0.215, 0.19) ||
-      slab(1.11, 0, 0.32, 0.34, 0.19) ||
-      slab(0.66, 0, 0.26, 0.26, 0.26)
-    )
-      return true;
-    for (const side of [-1, 1]) {
-      const angle = side * leg;
-      const r = Math.cos(angle),
-        t = Math.sin(angle);
-      const y0 = sy - 0.69;
-      if (
-        slab(
-          -0.32,
-          0,
-          0.076,
-          0.35,
-          0.093,
-          side * 0.105,
-          y0 * r + sz * t,
-          sz * r - y0 * t,
-          dy * r + vz * t,
-          vz * r - dy * t,
-        )
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return (dx: number, dy: number) => !blocks(dx, dy) && !blocks(-dx, -dy);
+    return (dx: number, dy: number) => !blocks(dx, dy) && !blocks(-dx, -dy);
+  };
 }

@@ -1,14 +1,22 @@
+import { axisZ, fold } from './crossing.ts';
 // Plan of the water vaults, in metres. Rectangles are centre and half extents.
 // Keep a small clearance around wet coping, wall faces and the moving gate.
 export type Footprint = [number, number, number, number];
-export const pool: Footprint = [0, -37.5, 6.6, 6.8];
+// The rear coping stops just beyond the splash zone. Walk along it to
+// see the angular colours on the source side of the droplet curtain.
+export const pool: Footprint = [0, -36.5, 6.6, 5.8];
 const clearance = 0.32;
 export const channel: Footprint = [4.1, -57, 1.65, 3.8];
 
 export function inPool(x: number, z: number, [cx, cz, w, d]: Footprint) {
   return Math.abs(x - cx) < w + clearance && Math.abs(z - cz) < d + clearance;
 }
-export function blockedNorth(x: number, z: number, gap: number, returnGap = 0) {
+export function blockedNorth(x: number, z: number, gap: number, returnGap = 0, lift = 0) {
+  if (x > 12.02 && x < 16.82 && Math.abs(z + 47.6) < 3.1) {
+    const along = Math.min(fold.east, Math.max(fold.west, x));
+    if (Math.abs(z - axisZ(along)) > fold.aperture - 0.39) return true;
+    return lift < 1.98 && Math.abs(x - fold.shutterX) < 0.53;
+  }
   if (inMirrorRoom(x, z)) {
     if (x > -17.32) return Math.abs(z + 57) > 1.88;
     if (x < -38.64 || Math.abs(z + 57) > 14.62) return true;
@@ -52,7 +60,20 @@ for (const z of [-62.5, -26.5])
 export function inReturn(x: number, z: number) {
   return x > (z < -74 ? 10.12 : 14.53);
 }
+// The outside corners are cut back at a shallow angle so the sightline
+// along the passage meets the blue end of the grating's first order.
+const angle = (35.5 * Math.PI) / 180;
+export const chamfer = {
+  dx: Math.sin(angle),
+  dz: Math.cos(angle),
+  length: 4.62,
+  x: bridgeX + doorWidth - 2.31 * Math.cos(angle),
+  z: doorWidth - 2.31 * Math.sin(angle),
+};
 export function blockedReturn(x: number, z: number, opening: number) {
+  const offset = Math.max(entryZ - z, z - exitZ);
+  if (offset >= -doorWidth && (x - chamfer.x) * chamfer.dx + (offset - chamfer.z) * chamfer.dz > -0.38)
+    return true;
   if (z < -72.68) {
     if (x > 34.2 - clearance) return true;
     if (Math.abs(x - bridgeX) < 1.88 && z > entryZ) return false;
@@ -85,4 +106,14 @@ export const thresholds = {
 } as const;
 export function crosses(x: number, z: number, [cx, cz, w, d]: Readonly<Footprint>) {
   return Math.abs(x - cx) <= w && Math.abs(z - cz) <= d;
+}
+
+// Both the end passage and the wet shortcut lead to the same instrument.
+// Remember a visit to the grating even if the visitor doubles back.
+export function returnJourney() {
+  let visited = false;
+  return (x: number, z: number) => {
+    visited ||= x >= 16.82 && x <= 51.18 && z >= -72.68 && z < -16.32;
+    return visited && x < 14.4 && z > -17.73;
+  };
 }

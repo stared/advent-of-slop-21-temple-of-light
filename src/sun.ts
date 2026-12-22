@@ -20,7 +20,6 @@ export function solarShadows(person: T.Group) {
   depth.compareFunction = T.LessEqualCompare;
   depth.minFilter = depth.magFilter = T.LinearFilter;
   const atlas = new T.WebGLRenderTarget(4096, 2048, { depthTexture: depth, format: T.RedFormat });
-  const scene = new T.Scene();
   const angles = { value: directions };
   const convergence = { value: 0 };
   const mat = new T.ShaderMaterial({
@@ -35,24 +34,38 @@ export function solarShadows(person: T.Group) {
       int id=gl_InstanceID;
       float s=id<32?1.:-1.;
       vec3 p=(modelMatrix*vec4(position,1.)).xyz;
-      vec2 local=(p.xz-origin.xz-s*(p.y-.9)*slopes[id%32])/vec2(2.56,1.44);
+      vec2 local=(p.xz-origin.xz-s*(p.y-.9)*slopes[id%32])/vec2(3.12,1.64);
       local.x/=1.-convergence*(p.y-.9);
       vec2 tile=vec2(id%8,id/8);
-      gl_Position=vec4((tile+.5+local)*.25-1.,-s*(p.y-.9),1.);
+      gl_Position=vec4((tile+.5+local)*.25-1.,-.92*s*(p.y-.9),1.);
     }`,
     fragmentShader: 'void main(){gl_FragColor=vec4(0.);}',
   });
+  const draw = instancedVisitor(person, mat, count * 2, atlas);
+  function update(renderer: T.WebGLRenderer, slopes = directions, focus = 0) {
+    angles.value = slopes;
+    convergence.value = focus;
+    draw(renderer);
+  }
+  return { depth, update };
+}
+
+export function instancedVisitor(
+  person: T.Group,
+  mat: T.Material,
+  instances: number,
+  atlas: T.WebGLRenderTarget,
+) {
+  const scene = new T.Scene();
   const copies = person.children.map((part) => {
-    const mesh = new T.InstancedMesh((part as T.Mesh).geometry, mat, count * 2);
+    const mesh = new T.InstancedMesh((part as T.Mesh).geometry, mat, instances);
     mesh.frustumCulled = false;
     mesh.matrixAutoUpdate = false;
     scene.add(mesh);
     return mesh;
   });
   const view = new T.OrthographicCamera();
-  function update(renderer: T.WebGLRenderer, slopes = directions, focus = 0) {
-    angles.value = slopes;
-    convergence.value = focus;
+  return (renderer: T.WebGLRenderer) => {
     person.updateMatrixWorld(true);
     copies.forEach((mesh, i) => {
       mesh.matrix.copy(person.children[i]!.matrixWorld);
@@ -60,6 +73,5 @@ export function solarShadows(person: T.Group) {
     });
     renderer.setRenderTarget(atlas);
     renderer.render(scene, view);
-  }
-  return { depth, update };
+  };
 }
