@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import { build, obstacles } from '../src/hall.ts';
+import { build, obstacles, contacts } from '../src/hall.ts';
 import { condensate, circulation } from '../src/air.ts';
 import { directions, tilt, solarRadius } from '../src/sun.ts';
+import { arrival, stride, walkSpeed, runSpeed } from '../src/motion.ts';
 
 const room = build(new T.MeshBasicMaterial({ side: T.DoubleSide }));
 room.hall.updateMatrixWorld(true);
@@ -96,4 +97,84 @@ test('mixing makes droplets and sustained circulation keeps moisture in the hall
   assert.ok(average > 20 && average < 120);
   assert.notDeepEqual(data, before);
   air.texture.dispose();
+});
+
+test('walk, sprint and coast cover the same distance at different frame rates', () => {
+  function travel(hz) {
+    const position = new V(),
+      velocity = new V(),
+      target = new V(),
+      step = new V();
+    for (const speed of [walkSpeed, runSpeed, 0]) {
+      target.set(0, 0, -speed);
+      for (let i = 0; i < hz; i++) {
+        stride(velocity, target, 1 / hz, step);
+        position.add(step);
+      }
+    }
+    return position;
+  }
+  for (const hz of [24, 30, 60, 90, 120, 144]) assert.ok(travel(hz).distanceTo(travel(240)) < 1e-10);
+  assert.ok(Math.abs(travel(60).z + walkSpeed + runSpeed) < 0.001);
+});
+
+test('each threshold gives the visitor time to stop without advancing to the next event', () => {
+  const advance = arrival();
+  const wait = (seconds, z) => {
+    let state;
+    for (let i = 0; i < Math.round(120 * seconds); i++) {
+      state = advance(1 / 120, contacts(0, z));
+    }
+    return state;
+  };
+  assert.equal(wait(5, 25).gap, 0);
+  assert.equal(wait(4, 21).gap, 2.04);
+  assert.equal(wait(10, 21).opening, 0);
+  assert.equal(wait(0.8, 17).opening, 0);
+  const slit = wait(1, 17).opening;
+  assert.ok(slit > 0 && slit < 0.2);
+  assert.equal(wait(0.5, 17).opening, slit);
+  assert.equal(wait(4, 17).opening, 1);
+  assert.equal(wait(30, 8.6).alignment, 0);
+  assert.ok(wait(0.1, 8.4).alignment > 0);
+  assert.equal(wait(5, 17).alignment, 1);
+});
+
+test('even a sprint keeps the door, iris and mirror events separate and one-shot', () => {
+  const advance = arrival();
+  const events = [];
+  let previous = { gap: 0, opening: 0, alignment: 0 };
+  let firstLight, fullLight;
+  for (let i = 0; i < 1800; i++) {
+    const t = i / 60;
+    const z = 36 - runSpeed * Math.min(t, 24 - t);
+    const state = advance(1 / 60, contacts(0, z));
+    for (const cue of ['release', 'settle', 'shutter', 'shift']) if (state[cue]) events.push([cue, t]);
+    for (const key of ['gap', 'opening', 'alignment']) assert.ok(state[key] >= previous[key]);
+    if (state.opening > 0) firstLight ??= t;
+    if (state.opening === 1) fullLight ??= t;
+    previous = state;
+  }
+  assert.deepEqual(
+    events.map(([cue]) => cue),
+    ['release', 'settle', 'shutter', 'shift'],
+  );
+  assert.ok(firstLight > events[1][1] + 0.8);
+  assert.ok(fullLight - firstLight >= 5);
+  assert.ok(events[3][1] > fullLight + 1.7);
+  assert.equal(previous.alignment, 1);
+});
+
+test('walking down either side aisle bypasses the brass tread', () => {
+  for (const x of [-7, 7]) {
+    const advance = arrival();
+    advance(4, contacts(0, 21));
+    advance(10, contacts(0, 16));
+    for (let i = 0; i < 200; i++) {
+      const state = advance(0.05, contacts(x, 16 - i * 0.1));
+      assert.equal(state.alignment, 0);
+      assert.equal(state.shift, false);
+    }
+    assert.ok(advance(0.1, contacts(0, 7.4)).shift);
+  }
 });

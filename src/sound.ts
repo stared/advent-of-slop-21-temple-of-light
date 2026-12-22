@@ -90,6 +90,9 @@ export function acoustics(camera: PerspectiveCamera) {
     settle() {
       for (const side of [-1, 1]) contact(stop, new Vector3(side * 2.1, 0.2, 19.5), 0.095, passage);
     },
+    shift() {
+      contact(latch, new Vector3(11.37, 15, -7.5), 0.58, hall);
+    },
     shutter() {
       contact(iris, new Vector3(11.37, 15, -7.5), 0.83, hall);
     },

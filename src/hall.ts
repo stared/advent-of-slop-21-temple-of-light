@@ -40,6 +40,17 @@ function batch(mat: T.Material) {
   return mesh;
 }
 
+// Crossing the same bronze joint has the same meaning in each room.
+const doorTread = { edge: 22.42, width: 4.48, stone: 0x83796b };
+const mirrorTread = { edge: 8.5, width: 7.1, stone: 0xb8ac95 };
+const treadDepth = 2.2;
+
+export function contacts(x: number, z: number) {
+  const on = ({ edge, width }: typeof doorTread) =>
+    Math.abs(x) <= width / 2 && z <= edge && z >= edge - treadDepth;
+  return { atDoor: on(doorTread), inside: z <= 18.7, atBaths: on(mirrorTread) };
+}
+
 export function build(mat: T.Material) {
   const hall = new T.Scene();
   box(0, 15.1, 0, 30, 0.2, 38, basalt, 5);
@@ -162,6 +173,18 @@ export function build(mat: T.Material) {
   hall.add(architecture);
   box(0, -0.11, 0, 30, 0.22, 38, 0x676863, 3);
   box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
+  // The first tread surrounds the sunlit patch. The second spans the
+  // walkway between the baths. Both have the same brass nosing.
+  for (const { edge, width, stone } of [doorTread, mirrorTread]) {
+    const z = edge - treadDepth / 2;
+    box(0, 0.003, z, width, 0.006, treadDepth, iron, 1);
+    box(0, 0.008, z, width - 0.08, 0.008, 2.08, stone, 8);
+    for (const side of [-1, 1]) {
+      box(0, 0.01, z + side * 1.04, width - 0.04, 0.012, 0.084, bronze, 1);
+      box(0, 0.01, z + side * 0.9, width - 0.04, 0.012, 0.024, bronze, 1);
+      box(side * (width / 2 - 0.06), 0.01, z, 0.068, 0.012, 2.04, bronze, 1);
+    }
+  }
   const floor = batch(mat);
   box(0, 7.5, -19.1, 30, 15, 0.2);
   add(new T.CircleGeometry(3.27, 192), -10.56, 3.8, -18.61, 0xffffff, 4);

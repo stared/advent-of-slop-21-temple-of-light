@@ -33,7 +33,7 @@ export function circulation() {
     vy = new Float32Array(n),
     vz = new Float32Array(n);
   const source = new Uint8Array(n),
-    mist = new Uint8Array(n);
+    mist = new Uint8Array(2 * n);
   const lut = Uint8Array.from({ length: 1025 }, (_, i) =>
     Math.min(255, Math.round(condensate(i / 1024) * 390000)),
   );
@@ -54,7 +54,7 @@ export function circulation() {
     current[i] = 0.24 * Math.exp(-y / 10) * (1 + 0.4 * Math.cos(phase));
   }
   const texture = new T.Data3DTexture(mist, w, h, d);
-  texture.format = T.RedFormat;
+  texture.format = T.RGFormat;
   texture.magFilter = texture.minFilter = T.LinearFilter;
   texture.unpackAlignment = 1;
   let tick = 0;
@@ -93,7 +93,12 @@ export function circulation() {
       next[i] = ((a * (1 - fy) + b * fy) * (1 - fz) + (c * (1 - fy) + e * fy) * fz) * 0.998;
     }
     [current, next] = [next, current];
-    for (let i = 0; i < n; i++) mist[i] = lut[Math.round(current[i]! * 1024)]!;
+    // Put the two successive states in one filtered volume so the shader
+    // can interpolate the mist continuously between transport steps.
+    for (let i = 0; i < n; i++) {
+      mist[2 * i] = mist[2 * i + 1]!;
+      mist[2 * i + 1] = lut[Math.round(current[i]! * 1024)]!;
+    }
     texture.needsUpdate = true;
   }
   for (let i = 0; i < 40; i++) advance();
@@ -106,6 +111,7 @@ export function circulation() {
         advance();
         elapsed -= 0.2;
       }
+      return elapsed / 0.2;
     },
   };
 }

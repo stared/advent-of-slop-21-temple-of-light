@@ -2,7 +2,7 @@
 
 A wordless, first-person space for [Day 21 of Advent of AI Slop](https://advent-of-slop.quesma.com/day/21/). Follow the strip of sunlight. You can pause in the passage for as long as you like.
 
-Click once to capture the mouse, then look freely and walk with WASD. Press Escape to release the mouse. The arrow keys move and turn, and Q and E tilt the view. On a touchscreen, drag on the left to walk and on the right to look. The passage is quiet until the door latch releases. The doors settle against their stops, and the shutter overhead makes a brief sound that echoes in the hall.
+Click once to capture the mouse, then look freely and walk with WASD. Hold Shift to run. Press Escape to release the mouse. The arrow keys move and turn, and Q and E tilt the view. On a touchscreen, drag on the left to walk and on the right to look. The first brass-edged slab releases the door latch. Once you enter the hall and the doors settle, the roof opens in stages. The narrow shaft stays in place until you cross the matching slab between the pools.
 
 ## Light and air
 
@@ -20,6 +20,6 @@ Water bends rays onto the bed. The changing area of a ray bundle determines the 
 
 ## How it was made
 
-GPT-6 in Codex wrote the TypeScript and GLSL and reviewed the scene from multiple viewpoints in Chrome. The opening was refined by reviewing trailer frames and opening gameplay from [The Witness](https://store.steampowered.com/app/210970/), [The Talos Principle](https://store.steampowered.com/app/257510/), [The Vanishing of Ethan Carter](https://store.steampowered.com/app/258520/) and [Amnesia Rebirth](https://store.steampowered.com/app/999220/), along with [Astra Games](https://astra-games.ycombinator.com/) gallery previews. Six AI reviewers assessed the earlier opening. Six more answered 163 questions about successive screenshots, one at a time, without the design brief. These are simulated first impressions. The walkthrough recordings and audio measurements were made separately in Chrome. Exact token usage was unavailable.
+GPT-6 in Codex wrote the TypeScript and GLSL and reviewed the scene from multiple viewpoints in Chrome. The opening was refined by reviewing trailer frames and opening gameplay from [The Witness](https://store.steampowered.com/app/210970/), [The Talos Principle](https://store.steampowered.com/app/257510/), [The Vanishing of Ethan Carter](https://store.steampowered.com/app/258520/) and [Amnesia Rebirth](https://store.steampowered.com/app/999220/), along with [Astra Games](https://astra-games.ycombinator.com/) gallery previews. Six AI reviewers assessed the earlier opening. Six more answered 163 questions about successive screenshots, one at a time, without the design brief. These are simulated first impressions. Two further AI observers reviewed the entrance timing and floor cues in successive stills. The walkthrough recordings and audio measurements were made separately in Chrome. Exact token usage was unavailable.
 
-Run `pnpm install` and `pnpm dev` for local development. Run `pnpm test` with the Node version in `.nvmrc` to check geometry, solar sampling, walking routes and mist. Run `pnpm build` to typecheck and build the static site in `dist/`.
+Run `pnpm install` and `pnpm dev` for local development. Run `pnpm test` with the Node version in `.nvmrc` to check geometry, solar sampling, walking routes, motion at different frame rates, activation timing and mist. Run `pnpm build` to typecheck and build the static site in `dist/`.

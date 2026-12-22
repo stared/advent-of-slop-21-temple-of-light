@@ -32,6 +32,7 @@ const vec2 slitRadius=vec2(.72,.15);
 uniform highp sampler2DShadow solarDepth;
 uniform vec2 slopes[32];
 uniform highp sampler3D cloud;
+uniform float cloudBlend;
 uniform float seconds;
 
 float aperture(vec2 q,float blur){
@@ -97,7 +98,8 @@ float shaft(vec3 x,float s,int i){
 float fog(vec3 x){
   vec3 uv=(x+vec3(15.,0.,19.))/vec3(30.,15.,38.);
   if(abs(x.z)>=19.)return 0.;
-  return texture(cloud,uv).r;
+  vec2 states=texture(cloud,uv).rg;
+  return mix(states.x,states.y,cloudBlend);
 }
 // Chord length inside the sheared rectangular shaft.
 float slitHaze(vec3 o,vec3 d,float distanceToSurface){
@@ -302,10 +304,11 @@ void main(){
     float holes=1.-smoothstep(.013,.023,length(abs(fract(uv/tile)-.5)*tile-vec2(.32,.18)));
     base*=max(.05,1.+grit*1.35+streak*1.35+noise(floor(uv/tile)*13.)*.14)* (1.-.72*joint)*(1.-.75*holes);
   }else if(kind==1)base*=1.+grit*.45;
+  else if(kind==8)base*=1.+grit*.7;
   float floorR=length(p.xz-focus);
   float opened=opening*opening*mix(.38,1.,alignment);
   float occ=(.42+.58*smoothstep(0.,1.5,min(15.-abs(p.x),19.-abs(p.z))));
-  if(kind==3){
+  if(kind==3||kind==8){
     float dz=min(abs(p.z+16.),min(abs(p.z-13.),min(abs(p.z-17.),abs(p.z-8.))));
     occ*=.16+.84*smoothstep(.86,2.25,max(abs(abs(p.x)-10.7),dz));
     occ*=.35+.65*smoothstep(.06,.48,length(p.xz-eye.xz));
