@@ -1,5 +1,3 @@
-import { vaults } from '../src/vault.ts';
-import { visitor } from '../src/visitor.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
@@ -28,17 +26,6 @@ import {
   transmitted,
   schedule,
 } from '../src/jet.ts';
-import {
-  relay,
-  mask,
-  phaseMatch,
-  intercept,
-  detector,
-  pixel,
-  axial,
-  elevation,
-  pairSource,
-} from '../src/pairs.ts';
 import { land, exitSine, roof, low, high, spectralIntegral, incidence, eastWall } from '../src/grating.ts';
 import { directions } from '../src/sun.ts';
 import {
@@ -88,6 +75,11 @@ test('either side of the water curtain leads around a complete, reversible loop'
       [17, -44],
       [32, -44],
       [32, -11],
+      [32, -6],
+      [32, 4],
+      [32, -6],
+      [24, -6],
+      [24, -11],
       [13.2, -11],
     ];
     check(loop);
@@ -112,7 +104,7 @@ test('either side of the water curtain leads around a complete, reversible loop'
 test('both thresholds latch once and keep the opening clear on the walk back', () => {
   for (const [advance, x, z, dx, dz] of [
     [northGate(), 0, -15.15, 0, -19.33],
-    [eastGate(), 21.1, -11, 15.29, -11],
+    [eastGate(), 24, -9.1, 15.29, -11],
   ]) {
     assert.ok(blockedNorth(dx, dz, 0, 0));
     let starts = 0,
@@ -209,68 +201,6 @@ test('each bounce stays in the jet, is specular and exceeds the critical angle',
         assert.ok(Math.abs(offset) <= radius + 1e-8);
       }
     }
-  }
-});
-
-test('BBO phase matching gives two intersections and two distinct vertical limits', () => {
-  const { mismatch, probability } = phaseMatch();
-  function root(f, a, b) {
-    assert.ok(f(a) * f(b) < 0);
-    for (let i = 0; i < 60; i++) {
-      const m = (a + b) / 2;
-      if (f(a) * f(m) > 0) a = m;
-      else b = m;
-    }
-    return (a + b) / 2;
-  }
-  const x = root((x) => mismatch(x, 0), 0, 0.1);
-  close((Math.asin(x) * 180) / Math.PI, 3.116, 0.01);
-  close(probability(x, 0), 1);
-  close(probability(-x, 0), 1);
-  const a = root((y) => mismatch(0, y), -0.15, 0),
-    b = root((y) => mismatch(0, y), 0, 0.05);
-  close((Math.asin(a) * 180) / Math.PI, -8.028, 0.01);
-  close((Math.asin(b) * 180) / Math.PI, 1.258, 0.01);
-  assert.ok(probability(0, 0) < 0.01);
-  const lower = intercept(0, a);
-  assert.ok(Math.abs(lower.y) < detector.radius);
-  assert.ok(pixel(0, lower.y).y > 0.36);
-});
-
-test('sampled events arrive antipodally and on the tilted detector', () => {
-  let seed = 5;
-  const emit = pairSource(() => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
-  const { mismatch } = phaseMatch();
-  let resonant = 0;
-  for (let i = 0; i < 2000; i++) {
-    const { x, y } = emit();
-    assert.ok(Math.hypot(x, y) <= detector.radius);
-    const a = pixel(x, y),
-      b = pixel(-x, -y);
-    close(a.x + b.x, 0);
-    close(a.y + b.y, 2 * detector.height);
-    close(a.z + b.z, 2 * detector.z);
-    close((a.y - detector.height) * Math.sin(elevation), (a.z - detector.z) * Math.cos(elevation));
-    const scale = Math.hypot((axial * detector.angularGain) / Math.cos(elevation), x, y);
-    if (Math.abs(mismatch(x / scale, y / scale)) < 0.00058) resonant++;
-  }
-  assert.ok(resonant > 1700);
-});
-
-test('blocking just the lower path suppresses its partner, with gaps tracking opposite sides', () => {
-  const { person } = visitor(new T.MeshBasicMaterial({ side: T.DoubleSide }));
-  const prepare = mask(person);
-  const at = (x, z) => {
-    person.position.set(x, 0, z);
-    return prepare();
-  };
-  assert.equal(at(0, -71)(0, -4.88), true);
-  for (const s of [-1, 1]) {
-    assert.equal(at(0, -79)(0, s * 4.88), false);
-    assert.equal(at(0.73, -79)(-1.25 * s, 4.88 * s), false);
-    assert.equal(at(0.73, -79)(1.25 * s, 4.88 * s), true);
-    assert.equal(at(0.73, -79)(0, s * 4.88), true);
-    assert.equal(at(0, -79)(1.9 * s, 0), true);
   }
 });
 
@@ -389,32 +319,6 @@ test('each cut travels with the jet, which stays dark until the path refills', (
   for (let t = 18; t < 100; t += 0.011) {
     const dark = schedule.filter((_, i) => transmitted(t, i) < 1);
     assert.ok(dark.length <= 1);
-  }
-});
-
-test('the real relay surface reflects both detector rims toward the approaching visitor', () => {
-  const front = new T.Vector3(0, detector.launch, detector.sourceZ);
-  const tilt = new T.Vector3(0, Math.sin(elevation), -Math.cos(elevation));
-  const vertical = new T.Vector3(0, -tilt.z, tilt.y);
-  const aim = new T.Vector3(0, 1.62, -73);
-  const center = front.clone().addScaledVector(tilt, -relay.curvature);
-  const { observatory } = vaults(new T.MeshBasicMaterial({ side: T.DoubleSide }));
-  for (const edge of [4.85, -4.85]) {
-    const target = pixel(0, edge);
-    const point = new T.Vector3(target.x, target.y, target.z);
-    const normal = tilt.clone();
-    const surface = center.clone();
-    for (let i = 0; i < 16; i++) {
-      surface.copy(center).addScaledVector(normal, relay.curvature);
-      normal.copy(point).sub(surface).normalize().add(aim.clone().sub(surface).normalize()).normalize();
-    }
-    assert.ok(Math.abs(surface.clone().sub(center).dot(vertical)) < relay.radius);
-    const sight = surface.clone().sub(aim).normalize();
-    const hit = new T.Raycaster(aim, sight, 0.001, 8).intersectObject(observatory)[0];
-    assert.ok(hit && hit.point.distanceTo(surface) < 0.001);
-    const outgoing = sight.reflect(hit.normal);
-    const image = new T.Raycaster(hit.point, outgoing, 0.002, 25).intersectObject(observatory)[0];
-    assert.ok(image && image.point.distanceTo(point) < 0.025);
   }
 });
 

@@ -1,123 +1,168 @@
-import * as T from 'three';
-// Type II e -> o + e with a normally incident plane wave and narrowband
-// filtering at degeneracy. Lengths inside the crystal are in micrometres.
+import { Vector3 } from 'three';
+import { observer } from './grating.ts';
+
+// Type I BBO. The pump is extraordinary, both daughters ordinary.
+// Vacuum wavelengths are micrometres, wave vectors cycles per micrometre.
 export const pump = 0.405;
 export const daughter = 2 * pump;
-export const cut = (42.6 * Math.PI) / 180;
-export const thickness = 1400;
-export const detector = {
-  height: 5.52,
-  launch: 3.04,
-  sourceZ: -68.32,
-  z: -86.4,
-  radius: 5.26,
-  angularGain: 1.92,
-  pitch: 0.012,
-};
-
-// The front surface of the relay is a convex visible-reflecting filter.
-// The output point in the geometric model is its on-axis vertex.
-export const relay = { curvature: 0.96, radius: 0.372 };
-export const sag = relay.curvature - Math.sqrt(relay.curvature ** 2 - relay.radius ** 2);
-
+export const thickness = 1000;
+export const imageRadius = 5.5;
+export const siteSigma = 0.055;
+// Each arm measures propagation angle and wavelength. Rectify both
+// to the same transverse momentum scale (metres per cycle/µm) for
+// projection. The optical axes and the zero of the replay coincide.
+export const scale = 29.2;
+export const windowNm = [475, 684] as const;
+const lower = (daughter * 1000) / windowNm[1] - 1;
+const upper = (daughter * 1000) / windowNm[0] - 1;
+export const pumpWaist = 65;
+export const spread = 1 / (4 * Math.PI * pumpWaist);
+// Tamošauskas et al. (2018), including the infrared idler band.
 export function indices(wavelength: number) {
   const u = wavelength * wavelength;
   return {
-    ordinary: Math.sqrt(2.7359 + 0.01878 / (u - 0.01822) - 0.01354 * u),
-    extraordinary: Math.sqrt(2.3753 + 0.01224 / (u - 0.01667) - 0.01516 * u),
+    ordinary: Math.sqrt(
+      1 + (0.90291 * u) / (u - 0.003926) + (0.83155 * u) / (u - 0.018786) + (0.76536 * u) / (u - 60.01),
+    ),
+    extraordinary: Math.sqrt(
+      1 + (1.151075 * u) / (u - 0.007142) + (0.21803 * u) / (u - 0.02259) + (0.656 * u) / (u - 263),
+    ),
   };
 }
+const np = indices(pump);
+const nd = indices(daughter).ordinary;
+export const cut = Math.asin(
+  Math.sqrt((nd ** -2 - np.ordinary ** -2) / (np.extraordinary ** -2 - np.ordinary ** -2)),
+);
+export const pumpK = 1 / (pump * Math.hypot(Math.cos(cut) / np.ordinary, Math.sin(cut) / np.extraordinary));
 
-// Components are in units of the vacuum wave number at the daughter
-// wavelength. The optic axis lies in the vertical propagation plane.
-export function phaseMatch(angle = cut) {
-  const s = Math.sin(angle),
-    c = Math.cos(angle);
-  const a = indices(pump),
-    b = indices(daughter);
-  const pumpZ = 2 / Math.hypot(s / a.extraordinary, c / a.ordinary);
-  const n2 = b.ordinary * b.ordinary;
-  const inv = 1 / (b.extraordinary * b.extraordinary);
-  const difference = 1 / n2 - inv;
-  const A = inv + difference * c * c;
-  function mismatch(x: number, y: number) {
-    const r2 = x * x + y * y;
-    // The second photon has transverse wave vector (-x,-y).
-    const B = -difference * y * c * s;
-    const C = r2 * inv + difference * y * y * s * s - 1;
-    const ze = (Math.sqrt(B * B - A * C) - B) / A;
-    return Math.sqrt(n2 - r2) + ze - pumpZ;
-  }
-  function probability(x: number, y: number) {
-    const argument = (Math.PI * thickness * mismatch(x, y)) / daughter;
-    if (Math.abs(argument) < 1e-6) return 1;
-    const a = Math.sin(argument) / argument;
-    return a * a;
-  }
-  return { mismatch, probability };
+// Equal and opposite transverse momenta generally correspond to
+// different angles in air because sin(theta) = lambda * q.
+export function conjugates(detuning: number) {
+  const signal = daughter / (1 + detuning),
+    idler = daughter / (1 - detuning);
+  const a = indices(signal).ordinary / signal,
+    b = indices(idler).ordinary / idler;
+  return { signal, idler, a, b };
+}
+export function mismatch(a: number, b: number, q2: number) {
+  return Math.sqrt(a * a - q2) + Math.sqrt(b * b - q2) - pumpK;
+}
+export function phaseWeight(error: number) {
+  const x = Math.PI * thickness * error;
+  return Math.abs(x) < 1e-8 ? 1 : (Math.sin(x) / x) ** 2;
+}
+export function transverse(a: number, b: number, error = 0) {
+  // Solve the wave-vector triangle for q² at a given longitudinal error.
+  const k = pumpK + error;
+  const z = (k * k + a * a - b * b) / (2 * k);
+  return a * a - z * z;
+}
+export function angleInAir(lambda: number, q: number) {
+  return Math.asin(lambda * q);
 }
 
-export const axial = detector.sourceZ - detector.z;
-const lift = detector.height - detector.launch;
-export const separation = Math.hypot(axial, lift);
-export const elevation = Math.atan2(lift, axial);
-const sin = lift / separation,
-  cos = axial / separation;
-export function pixel(x: number, y: number) {
-  return { x, y: detector.height + y * cos, z: detector.z + y * sin };
-}
-export function intercept(x: number, y: number) {
-  // Conserve tangential momentum on leaving the crystal, then use an
-  // afocal relay with fixed tangent magnification.
-  const scale = (separation * detector.angularGain) / Math.sqrt(1 - x * x - y * y);
-  return { x: x * scale, y: y * scale };
-}
+export type Mode = { signal: number; idler: number; q: number; weight: number };
+export type Spot = { x: number; y: number; lambda: number };
+export type Pair = { a: Spot; b: Spot; count: number };
 
-export function pairSource(random = Math.random) {
-  const { probability } = phaseMatch();
-  const r = detector.radius;
-  return function emit() {
-    // Uniform proposals in transverse momentum, accepted in proportion
-    // to the finite-thickness phase matching intensity. Both intersections
-    // have to be on the circular active area.
-    for (;;) {
-      const x = (random() - 0.5) * 0.3,
-        y = (random() - 0.5) * 0.3;
-      if (random() >= probability(x, y)) continue;
-      const hit = intercept(x, y);
-      if (hit.x * hit.x + hit.y * hit.y <= r * r) return hit;
+// A quadrature of the joint distribution, uniform in frequency, with
+// detuning measured from degeneracy. Integrate in longitudinal mismatch,
+// including the Jacobian for transverse area d²q = pi d(q²). The passband
+// and collection stop are shared by both arms of the instrument.
+export function modes() {
+  const table: Mode[] = [];
+  let total = 0;
+  for (let i = 0; i < 320; i++) {
+    const d = lower + ((i + 0.5) * (upper - lower)) / 320;
+    const { signal, idler, a, b } = conjugates(d);
+    for (let j = -80; j < 80; j++) {
+      const error = (j + 0.5) / (8 * thickness);
+      const q2 = transverse(a, b, error);
+      if (q2 <= 0) continue;
+      const q = Math.sqrt(q2);
+      // Both collectors must admit the pair, including the infrared arm.
+      if (q * idler > 0.5 || q * signal > 0.1 || scale * q + 5 * scale * spread > imageRadius) continue;
+      const za = Math.sqrt(a * a - q2),
+        zb = Math.sqrt(b * b - q2);
+      const jacobian = (2 * za * zb) / (za + zb);
+      const weight = phaseWeight(error) * jacobian * (1 - d * d);
+      total += weight;
+      table.push({ signal, idler, q, weight: total });
     }
+  }
+  for (const mode of table) mode.weight /= total;
+  return table;
+}
+function choose(table: Mode[], u: number) {
+  let a = 0,
+    b = table.length - 1;
+  while (a < b) {
+    const i = (a + b) >> 1;
+    if (table[i]!.weight < u) a = i + 1;
+    else b = i;
+  }
+  return table[a]!;
+}
+
+// One temporal mode per sampled cell. The two arms have the same
+// geometric occupation. A Gaussian pump gives a finite spread to the
+// sum of the transverse momenta. Project a replay of paired detections.
+export function pairSource(table: Mode[], random = Math.random) {
+  return (occupation: number): Pair => {
+    const { signal, idler, q } = choose(table, random());
+    const theta = 2 * Math.PI * random();
+    const phi = 2 * Math.PI * random();
+    // Truncate the two-dimensional Gaussian at five standard deviations.
+    const delta = spread * Math.sqrt(-2 * Math.log1p(-random() * (1 - Math.exp(-12.5))));
+    const dx = delta * Math.cos(phi),
+      dy = delta * Math.sin(phi);
+    const u = q * Math.cos(theta),
+      v = q * Math.sin(theta);
+    function point(lambda: number, x: number, y: number) {
+      return { x: x * scale, y: y * scale, lambda };
+    }
+    const count = Math.floor(-Math.log1p(-random()) / Math.log1p(1 / occupation));
+    return { a: point(signal, u + dx, v + dy), b: point(idler, -u + dx, -v + dy), count };
   };
 }
 
-// A pair is counted only if both segments reach the sensor. Use the
-// moving coat, faceplate and feet that cast the visible shadows. An
-// enclosing volume rejects rays wholly outside the visitor beforehand.
-export function mask(person: T.Group) {
-  const origin = new T.Vector3(0, detector.launch, detector.sourceZ);
-  const ray = new T.Raycaster(origin);
-  const hits: T.Intersection[] = [];
-  const low = new T.Vector3(),
-    high = new T.Vector3();
-  const bounds = new T.Box3(low, high);
-  return function prepare(): (dx: number, dy: number) => boolean {
-    const { x, z } = person.position;
-    if (z < detector.z - 0.7 || z > detector.sourceZ + 0.7 || Math.abs(x) > detector.radius + 0.7)
-      return () => true;
-    person.updateMatrixWorld(true);
-    low.set(x - 0.72, 0, z - 0.72);
-    high.set(x + 0.72, 2, z + 0.72);
-    function blocks(dx: number, offset: number) {
-      const dy = lift + cos * offset;
-      if (dy > high.y - detector.launch) return false;
-      const direction = ray.ray.direction.set(dx, dy, -axial + sin * offset);
-      ray.far = direction.length();
-      direction.normalize();
-      if (!ray.ray.intersectsBox(bounds)) return false;
-      hits.length = 0;
-      ray.intersectObject(person, true, hits);
-      return hits.length !== 0;
+// Light energy per photon varies as 1/lambda. Keep signed linear RGB
+// until after superposing the different spectra incident on a pixel.
+export function colour(lambda: number) {
+  if (lambda >= daughter) return new Vector3();
+  return observer(1000 * lambda).multiplyScalar(daughter / lambda);
+}
+export function meanImage(table: Mode[], bins: number) {
+  const data = Array.from({ length: bins }, () => new Vector3());
+  const step = imageRadius / bins;
+  let previous = 0;
+  // Model the angular resolution of a site with a Gaussian point spread.
+  const sigma = Math.hypot(siteSigma, scale * spread);
+  for (const mode of table) {
+    const mass = mode.weight - previous;
+    previous = mode.weight;
+    const lambda = mode.signal;
+    const radius = scale * mode.q;
+    const rgb = colour(lambda).multiplyScalar(mass);
+    const low = Math.max(0, Math.floor((radius - 4 * sigma) / step));
+    const high = Math.min(bins, Math.ceil((radius + 4 * sigma) / step));
+    // Angular integral of a circular Gaussian, evaluated over a
+    // limited arc for rings much larger than the point spread.
+    const span = Math.min(Math.PI, (5 * sigma) / Math.max(radius, sigma));
+    for (let j = low; j < high; j++) {
+      const r = (j + 0.5) * step;
+      let sum = 0;
+      for (let k = 0; k < 12; k++) {
+        const a = (span * (k + 0.5)) / 12;
+        const d2 = (r - radius) ** 2 + 2 * r * radius * (1 - Math.cos(a));
+        sum += Math.exp(-d2 / (2 * sigma * sigma));
+      }
+      data[j]!.addScaledVector(
+        rgb,
+        (((sum * span) / (12 * Math.PI)) * imageRadius ** 2) / (2 * sigma * sigma),
+      );
     }
-    return (dx: number, dy: number) => !blocks(dx, dy) && !blocks(-dx, -dy);
-  };
+  }
+  return data;
 }

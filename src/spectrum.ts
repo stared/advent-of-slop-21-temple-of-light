@@ -20,7 +20,7 @@ varying vec3 n;
 varying vec4 surface;
 uniform vec3 eye;
 uniform mat4 projectionMatrix;
-uniform sampler2D angleNorth,angleSouth;
+uniform sampler2D angleNorth,angleSouth,angleBend;
 uniform vec4 bendPlane;
 uniform sampler2D grain, reflectedFloor, integral, skyTable, foldView;
 uniform highp sampler2DShadow solarDepth;
@@ -222,7 +222,7 @@ void main(){
   vec3 nn=(gl_FrontFacing?1.:-1.)*normalize(n);
   vec3 v=normalize(cameraPosition-p);
   vec3 ro=cameraPosition;
-  if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
+  if(pass==6||pass==7)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
   if(pass==4)ro=mix(ro,p,clamp(-aboveMirror(ro)/dot(p-ro,mirrorNormal),0.,1.));
   if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
   float distanceToEye=length(ro-p);
@@ -249,7 +249,7 @@ void main(){
   if(central<1.){
     float neck=p.z<-44.?-78.:-11.;
     // Daylight entering the end passage, then returned by the silver.
-    light+=vec3(.39,.40,.34)*.49*indirect(vec3(32.4,2.1,neck+sign(neck+44.)*.72),nn,2.52);
+    if(p.z< -44.)light+=vec3(.39,.40,.34)*.49*indirect(vec3(32.4,2.1,neck-.72),nn,2.52);
     light+=sky*.117*indirect(vec3(27.,2.,neck),nn,4.5);
     light+=sky*.21*indirect(vec3(32.,2.4,p.z<-44.?-72.:-17.),nn,3.54);
     light+=vec3(.39,.46,.54)*.27*indirect(vec3(32.,1.96,p.z<-44.?-75.5:-13.5),nn,2.3);
@@ -269,12 +269,12 @@ void main(){
   float occ=nn.y>.7?.39+.61*smoothstep(.03,1.45,edgeAO):.29+.71*smoothstep(0.,1.35,p.y);
   if(kind==2)occ*=.36+.64*smoothstep(.07,.53,length(p.xz-eye.xz));
   vec3 colour=base*(light*occ+irradiance(p,nn));
-  if(kind==7||kind==8){
-    if(pass<=1){
+  if(kind==7||kind==8||kind==9){
+    if(pass<=1||(pass==7&&kind==7)){
       vec4 c=projectionMatrix*viewMatrix*vec4(p,1.);
       vec2 uv=.5+.5*c.xy/c.w;
       uv.x=1.-uv.x;
-      vec3 image=kind==7?texture2D(angleNorth,uv).rgb:texture2D(angleSouth,uv).rgb;
+      vec3 image=kind==7?texture2D(angleNorth,uv).rgb:kind==8?texture2D(angleSouth,uv).rgb:texture2D(angleBend,uv).rgb;
       colour=mix(colour,image,.82);
     }
   }else if(kind==5){

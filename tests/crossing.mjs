@@ -124,29 +124,53 @@ test('the approach to the projection works on both routes home', () => {
   }
 });
 
-test('both corner mirrors show daylight on the walk in and leave the turn clear', () => {
-  for (const [index, { centre, heading }] of angleMirrors.entries()) {
-    for (const start of [15.8, 20, 23]) {
-      const eye = new V(start, 1.62, index === 0 ? -78 : -11);
-      // Aim along the inner portion of each mirror. The first surface
-      // after the reflection must be illuminated limestone.
-      const point = new V(index === 0 ? -0.44 : 0.44, 0, 0)
-        .applyAxisAngle(new V(0, 1, 0), heading)
-        .add(centre);
-      point.y = (1.62 * 36) / (eye.distanceTo(point) + 36);
-      const direction = point.clone().sub(eye).normalize();
-      const first = trace([east.structure], eye, direction, 0.001, 26);
-      assert.ok(first && first.point.distanceTo(point) < 0.002);
-      const outgoing = direction.reflect(first.face.normal);
-      const seen = trace([east.structure, east.floor], point, outgoing, 0.002, 58);
-      assert.ok(seen && seen.object === east.floor && Math.abs(seen.point.z - roof.z) < roof.length / 2);
-      const dx = seen.point.x - roof.x;
-      const wavelength = roof.period * (incidence + dx / Math.hypot(dx, roof.y));
-      assert.ok(wavelength > 390 && wavelength < 490, wavelength.toString());
+test('the blue end of the grating is visible after one or two reflections', () => {
+  const [plate, , bend] = angleMirrors;
+  const surfaces = [east.structure, east.floor, north.bend, north.floor];
+  for (const eye of [
+    new V(15.8, 1.62, -78),
+    new V(23, 1.62, -78),
+    new V(0, 1.62, -69),
+    new V(0, 1.62, -63),
+  ]) {
+    const double = eye.x === 0;
+    const virtual = eye.clone();
+    if (double) virtual.addScaledVector(bend.normal, -2 * eye.clone().sub(bend.centre).dot(bend.normal));
+    const point = new V(double ? -1.79 : -0.44, 0, 0)
+      .applyAxisAngle(new V(0, 1, 0), plate.heading)
+      .add(plate.centre);
+    // Aim beyond the lip of the reflecting pond on the longer path.
+    const distance = double ? 39.5 : 36;
+    point.y = (1.62 * distance) / (virtual.distanceTo(point) + distance);
+    const direction = point.clone().sub(virtual).normalize();
+    let start = eye;
+    if (double) {
+      direction.reflect(bend.normal);
+      const first = trace(surfaces, start, direction, 0.001, 26);
+      assert.ok(first && Math.abs(first.point.clone().sub(bend.centre).dot(bend.normal)) < 0.001);
+      direction.reflect(first.face.normal);
+      start = first.point;
     }
-    assert.ok(blockedNorth(centre.x, centre.z, 2.24, 2.24));
-    assert.ok(!blockedNorth(32, index === 0 ? -78 : -11, 2.24, 2.24));
+    const hit = trace(surfaces, start, direction, 0.002, 40);
+    assert.ok(hit && hit.point.distanceTo(point) < 0.002);
+    const seen = trace(surfaces, point, direction.reflect(hit.face.normal), 0.002, 58);
+    assert.ok(seen && seen.object === east.floor && Math.abs(seen.point.z - roof.z) < roof.length / 2);
+    const dx = seen.point.x - roof.x;
+    const wavelength = roof.period * (incidence + dx / Math.hypot(dx, roof.y));
+    assert.ok(wavelength > 390 && wavelength < 490, wavelength.toString());
   }
+});
+
+test('the third plate leads the eye through the return gate', () => {
+  const eye = new V(24, 1.62, -6);
+  const incoming = new V(0, 0, -1);
+  const hit = trace([east.structure], eye, incoming, 0.001, 7);
+  assert.ok(hit);
+  const reflected = incoming.reflect(hit.face.normal);
+  assert.ok(reflected.x < -0.999);
+  assert.ok(Math.abs(hit.point.z + 11) < 1.86);
+  assert.ok(!trace([east.structure], hit.point, reflected, 0.002, hit.point.x - 15));
+  for (const { centre } of angleMirrors) assert.ok(blockedNorth(centre.x, centre.z, 2.24, 2.24));
 });
 
 test('the return to the original tread restores the projector and leaves a way back', () => {

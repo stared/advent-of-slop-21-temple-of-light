@@ -1,13 +1,11 @@
 import { collector, collectorLight } from './collector.ts';
 import { impacts, impactField, trayDepth } from './impact.ts';
 import { waterOptics, waterImage } from './basin.ts';
-import { detector, elevation } from './pairs.ts';
 import { foldLight } from './fold.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
 import { vertexWithWater, vertexShader, entranceAir } from './light.ts';
 import { waterCurtain, rainOptics } from './rain.ts';
-import { coincidences } from './coincidences.ts';
 import { schedule, sinceCut, transmitted } from './jet.ts';
 import { guides, goldLight } from './guides.ts';
 import { scanner, rainSequence } from './scan.ts';
@@ -22,11 +20,11 @@ centroid varying vec3 p;
 varying vec3 n;
 varying vec4 surface;
 uniform mat4 projectionMatrix;
-uniform sampler2D reflectedFloor, sensorImage;
+uniform sampler2D reflectedFloor;
 uniform int pass;
 uniform vec4 bendPlane;
 uniform vec3 eye;
-uniform float alignment,charge,pump,gateWidth,jetFlux;
+uniform float alignment,gateWidth,jetFlux;
 
 float square(float x){return x*x;}
 vec3 bounce(vec3 at, vec3 normal, vec3 view, float r, float gloss){
@@ -46,11 +44,6 @@ vec2 tileUV(vec3 normal){
     return vec2(p.z,12.5*atan(p.x,p.y-5.28));
   if(abs(normal.y)>.76)return p.xz;
   return p.zy;
-}
-float joint(vec2 q){
-  vec2 h=min(fract(q),1.-fract(q));
-  vec2 grout=1.-smoothstep(vec2(.001),.003+fwidth(q),h);
-  return max(grout.x,grout.y);
 }
 ${waterOptics}
 ${collectorLight}
@@ -93,7 +86,7 @@ void main(){
   vec3 nn=normalize(n)*(gl_FrontFacing?1.:-1.);
   vec3 v=normalize(cameraPosition-p);
   vec3 ro=cameraPosition;
-  if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
+  if(pass==6||pass==7)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
   if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
   float dist=length(ro-p);
   bool floorSurface=kind==2||kind==3;
@@ -173,12 +166,11 @@ void main(){
   if(p.z < -62.){
     float arch=1.-smoothstep(66.,76.,-p.z);
     light+=sodium*.32*arch*jetFlux*bounce(vec3(0.,2.8,-63.),nn,v,2.4,shine);
-    light+=vec3(.4,.46,.74)*charge*.66*bounce(vec3(0.,3.12,-69.27),nn,v,1.08,shine);
-    light+=vec3(.30,.12,.65)*pump*bounce(vec3(0.,3.04,-68.49),nn,v,1.33,shine);
-    light+=vec3(.61,.68,1.)*charge*(.48*bounce(vec3(0.,7.47,-85.36),nn,v,4.2,shine)
-                +.41*bounce(vec3(0.,2.88,-85.46),nn,v,3.8,shine));
-    if(p.z< -67.2)occ*=.23+.77*smoothstep(.03,1.14,10.98-abs(p.x));
-    if(floorSurface)occ*=.42+.58*smoothstep(.0,1.25,86.54+p.z);
+    if(p.z< -67.){
+      // A sliver of the spectrum is visible after two reflections.
+      light+=vec3(.14,.28,.59)*.28*bounce(vec3(0.,2.,-78.),nn,v,2.4,shine);
+      occ*=.32+.68*smoothstep(.03,.78,80.2+p.z);
+    }
   }
   float share=footprint.w;
   if(p.z>-50.&&p.z< -25.){
@@ -196,29 +188,6 @@ void main(){
     vec2 uv=projected(p);
     float ribs=.42+.58*smoothstep(.0,.19,fract(p.y*8.6));
     color=base*light*.4+laser*(.62*scanning(p)*passed(uv))*clearPath(length(p-lens))*ribs;
-  }
-  if(kind==8){
-    float tile=joint(st/.288);
-    color=(vec3(.003,.004,.006)+charge*vec3(.003,.004,.008))*(1.-tile*.79)*(.84+.23*hash(st*65.));
-  }
-  if(kind==10){
-    vec3 axial=vec3(0.,${Math.sin(elevation)},-${Math.cos(elevation)});
-    vec3 vertical=vec3(0.,-axial.z,axial.y);
-    vec3 center=vec3(0.,${detector.height},${detector.z});
-    vec3 r=reflect(-v,nn);
-    vec3 toScreen=center-p;
-    float t=dot(toScreen,axial)/max(.001,dot(r,axial));
-    vec3 q=r*t-toScreen;
-    vec2 uv=vec2(q.x,dot(q,vertical))/(2.*${detector.radius})+.5;
-    vec3 echo=texture2D(sensorImage,uv).rgb;
-    float region=1.-smoothstep(.497,.503,length(uv-.5));
-    float edge=pow(1.-abs(dot(v,nn)),4.);
-    color+=region*(echo*clearPath(t)*.81+vec3(.006,.009,.017)*charge);
-    color+=vec3(.007,.009,.013)*(.15+edge+charge);
-  }
-  if(kind==9){
-    // Visible scatter from the violet pump housing. The relay passes IR.
-    color+=vec3(.39,.115,1.)*pump*(.34+2.6*exp(-dot(p.xy-vec2(0.,3.04),p.xy-vec2(0.,3.04))*102.));
   }
   if(kind==5){
     float r=length(p-lens);
@@ -239,7 +208,6 @@ void main(){
 
   vec2 layer=sprayDepth(ro,p);
   vec3 air=vec3(.009,.020,.030)*(.19+vault*power);
-  air+=vec3(.025,.034,.064)*charge*smoothstep(65.,77.,-p.z);
   color=mix(air,color,clearPath(dist));
   vec3 glow=wash*.092*caught+daylightColour*.093*share;
   color=mix(glow,color,exp(-layer.x));
@@ -263,8 +231,6 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     rainSurface: { value: water.basin.texture },
     jetSurface: { value: water.trough.texture },
     jetState: { value: schedule.map(({ delay, duration }) => new T.Vector4(delay, duration, 0, 0)) },
-    charge: { value: 0 },
-    pump: { value: 0 },
     ...uniforms,
     pipes: { value: -1 },
     flow,
@@ -273,7 +239,6 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     trace: { value: laser.texture },
     jetFlux: { value: 0 },
     gateWidth: { value: 0 },
-    sensorImage: { value: null as T.Texture | null },
   };
   const returns = collector(local);
   const shader = new T.ShaderMaterial({
@@ -282,7 +247,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     uniforms: { ...local, returnedLight: { value: returns.texture } },
     side: T.DoubleSide,
   });
-  const { rain, gallery, observatory, floor } = vaults(shader);
+  const { rain, gallery, bend, floor } = vaults(shader);
   const group = new T.Group();
   const pane = new T.Mesh(
     new T.PlaneGeometry(4.41, 4.01),
@@ -302,11 +267,9 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   group.add(pane);
   const curtain = waterCurtain(laser.geometry, local, water.rain);
   const streams = guides(local, water.spray);
-  const pairs = coincidences(local, person);
-  group.add(rain, gallery, observatory, floor, curtain, streams, pairs.image);
+  group.add(rain, gallery, bend, floor, curtain, streams);
   const runRain = rainSequence();
   let time = 0;
-  let observation = -1;
   function prime(renderer: T.WebGLRenderer, samples: number) {
     // See both the mouth of the passage and the curtain from here.
     // Warms the alpha blends, depth formats and sample counts used for
@@ -332,12 +295,6 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   function advance(dt: number, northGap: number) {
     const visitor = person.position;
     const z = visitor.z;
-    if (observation < 0 && crosses(visitor.x, z, thresholds.counter)) observation = 0;
-    if (observation >= 0) {
-      observation += dt;
-      local.pump.value = T.MathUtils.smoothstep(observation, 0.0, 1);
-      if (observation > 1) local.charge.value = pairs.count(dt);
-    }
     if (local.pipes.value < 0 && crosses(Math.abs(visitor.x), z, thresholds.jets)) local.pipes.value = 0;
     if (local.pipes.value >= 0) local.pipes.value += dt;
     local.gateWidth.value = northGap;
@@ -361,12 +318,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     // The rear face of the rain vault is also the south wall of the
     // gallery. Keep it when looking back along the central aisle.
     gallery.visible = z < -19;
-    observatory.visible = gallery.visible;
-    pairs.image.visible = observatory.visible && observation > 1;
-    if (pairs.image.visible && z < -67) {
-      pairs.capture(renderer);
-      local.sensorImage.value = pairs.screen;
-    }
+    bend.visible = gallery.visible;
     streams.visible = gallery.visible && local.pipes.value > 0;
     curtain.visible = flow.value > 0;
     local.beam.value = local.power.value = 0;

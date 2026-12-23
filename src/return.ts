@@ -2,7 +2,7 @@ import { poolMesh } from './basin.ts';
 import { axisZ, fold, bend, facePoint, foldNormal, stop } from './crossing.ts';
 import * as T from 'three';
 import { Mason } from './vault.ts';
-import { bridgeX, entryZ, exitZ, chamfer, returnPools, thresholds } from './route.ts';
+import { bridgeX, entryZ, exitZ, stairX, chamfer, returnPools, thresholds } from './route.ts';
 import { roof, eastWall } from './grating.ts';
 
 const dark = 0x343338,
@@ -11,12 +11,17 @@ const dark = 0x343338,
   bronze = 0xad743c;
 const metal = 1;
 
-export const angleMirrors = [entryZ, exitZ].map((z, i) => {
-  const sign = i === 0 ? -1 : 1;
-  const centre = new T.Vector3(chamfer.x, 2, z + sign * chamfer.z);
-  const normal = new T.Vector3(-chamfer.dx, 0, -sign * chamfer.dz);
+// Two plates carry the view of the spectrum around the north turn.
+// The third sightline leads from the projection court back to the well.
+export const angleMirrors = [
+  [chamfer.x, entryZ - chamfer.z, -chamfer.dx, chamfer.dz, chamfer.length - 0.19],
+  [stairX + 0.8, exitZ - 0.8, -1, 1, 3.8],
+  [-0.8, entryZ - 0.8, 1, 1, 3.8],
+].map(([x, z, nx, nz, w]) => {
+  const centre = new T.Vector3(x, 2, z);
+  const normal = new T.Vector3(nx, 0, nz).normalize();
   const heading = Math.atan2(normal.x, normal.z);
-  const width = chamfer.length - 0.19;
+  const width = w!;
   const height = 3.58;
   const corners = [-height / 2, height / 2].flatMap((y) =>
     [-width / 2, width / 2].map((x) =>
@@ -62,25 +67,35 @@ function hallEnds(m: Mason, f: Mason) {
     const portal = north ? entryZ : exitZ;
     const wall = north ? -73 : -16;
     const direction = north ? -1 : 1;
-    const edge = north ? 11 : 15;
-    const width = 34.2 - edge;
-    const midX = edge + width / 2;
-    const neck = (wall + portal - direction * 2.2) / 2;
-    const length = Math.abs(wall - portal) - 2.2;
-    f.slab(midX, portal, width, 4.4);
+    const edge = 11;
+    const neck = north ? -74.4 : -12;
+    const length = north ? 2.8 : 8;
     f.slab(bridgeX, neck, 4.4, length);
-    m.box(midX, 4.15, portal, width, 0.3, 4.4, dark);
-    m.box(midX, 2, portal + direction * 2.32, width, 4, 0.24, slate);
-    m.box((edge + 29.8) / 2, 2, portal - direction * 2.32, 29.8 - edge, 4, 0.24, slate);
-    m.box(34.32, 2, portal - direction * (length / 2), 0.24, 4, 4.4 + length, stone);
     m.box(bridgeX, 4.15, neck, 4.4, 0.3, length, dark);
     m.box(29.68, 2, neck, 0.24, 4, length, dark);
+    if (north) {
+      f.slab(22.6, portal, 23.2, 4.4);
+      m.box(22.6, 4.15, portal, 23.2, 0.3, 4.4, dark);
+      m.box(22.6, 2, portal - 2.32, 23.2, 4, 0.24, slate);
+      m.box(20.4, 2, portal + 2.32, 18.8, 4, 0.24, slate);
+      m.box(34.32, 2, -76.6, 0.24, 4, 7.2, stone);
+    } else {
+      m.box(34.32, 2, neck, 0.24, 4, length, stone);
+      f.slab(20.6, exitZ, 11.2, 4.4);
+      f.slab(stairX, -8.4, 4.4, 0.8);
+      m.box(20.6, 4.15, exitZ, 11.2, 0.3, 4.4, dark);
+      m.box(stairX, 4.15, -8.4, 4.4, 0.3, 0.8, dark);
+      m.box(20.6, 2, exitZ - 2.32, 11.2, 4, 0.24, slate);
+      m.box(18.4, 2, exitZ + 2.32, 6.8, 4, 0.24, slate);
+      m.box(26.32, 2, -10.6, 0.24, 4, 5.2, stone);
+      m.box(21.68, 2, -8.4, 0.24, 4, 0.8, stone);
+    }
     for (const s of [-1, 1]) {
       const x = bridgeX + s * 2.28;
       m.box(x, 2, wall, 0.16, 4, 0.29, bronze, metal);
       m.box(x - s * 0.09, 0.13, neck, 0.13, 0.26, length, dark);
       m.box(x - s * 0.09, 0.27, neck, 0.12, 0.02, length, bronze, metal);
-      for (let j = 0; j < 7; j++) {
+      for (let j = 0; north && j < 7; j++) {
         m.box(edge + 1.25 + j * 1.76, 2, portal + s * 2.18, 0.081, 4, 0.05, dark);
       }
     }
@@ -96,6 +111,7 @@ function hallEnds(m: Mason, f: Mason) {
     m.box(bridgeX, 4.2, wall - direction * 0.18, 5.08, 0.37, 0.43, dark);
   }
   m.tread(thresholds.return);
+  m.tread(thresholds.counter);
 }
 
 function paving(m: Mason, f: Mason) {

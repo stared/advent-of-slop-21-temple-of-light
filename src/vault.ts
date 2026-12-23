@@ -3,7 +3,6 @@ import { axisZ, fold, wetStop } from './crossing.ts';
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { pool, channel, thresholds, type Footprint } from './route.ts';
-import { detector, elevation, relay, sag } from './pairs.ts';
 import { plumbing } from './guides.ts';
 import { lens, sheet, head, absorber } from './scan.ts';
 
@@ -21,9 +20,6 @@ export const finish = {
   glass: 5,
   white: 6,
   black: 7,
-  display: 8,
-  optical: 9,
-  relay: 10,
 };
 const { metal, paving, water, glass } = finish;
 
@@ -274,110 +270,20 @@ export function vaults(material: T.ShaderMaterial) {
   m.box(0, 10.1, -57, 24, 0.2, 14, dark);
   m.box(0, 7, -65.5, 24, 6, 3, dark);
   f.slab(0, -65.5, 4.4, 3);
-  m.tread(thresholds.counter);
   const gallery = m.mesh(material);
-  buildDetector(m, f);
-  return { rain, gallery, observatory: m.mesh(material), floor: f.mesh(material) };
-}
-
-function buildDetector(m: Mason, f: Mason) {
-  const { height: h, radius: r, z, sourceZ } = detector;
-  m.box(0, 7, -89.1, 22, 14, 0.2, dark);
-  m.box(0, 14.1, -78, 22, 0.2, 22, dark);
-  m.box(0, 9, -66.9, 22, 10, 0.2, dark);
+  // A low folded approach to the grating. The blue strip beyond the
+  // second corner is seen in the first silver plate from the jet aisle.
+  f.slab(0, -71.4, 4.4, 8.8);
+  f.slab(4.4, -78, 13.2, 4.4);
+  m.box(0, 4.12, -71.4, 4.4, 0.24, 8.8, dark);
+  m.box(4.4, 4.12, -78, 13.2, 0.24, 4.4, dark);
+  m.box(-2.32, 2, -73.6, 0.24, 4, 13.2, concrete);
+  m.box(2.32, 2, -71.4, 0.24, 4, 8.8, concrete);
+  m.box(4.4, 2, -80.32, 13.2, 4, 0.24, concrete);
+  m.box(6.6, 2, -75.68, 8.8, 4, 0.24, concrete);
   for (const s of [-1, 1]) {
-    if (s < 0) m.box(-11.1, 7, -78, 0.2, 14, 22, concrete);
-    else {
-      m.box(11.1, 9, -78, 0.2, 10, 22, concrete);
-      for (const sign of [-1, 1]) {
-        m.box(11.1, 2, -78 + sign * 6.6, 0.2, 4, 8.8, concrete);
-        m.box(10.98, 2, -78 + sign * 2.26, 0.11, 4, 0.12, bronze, metal);
-      }
-    }
-    for (let i = 0; i < 6; i++) {
-      const end = i === 2 ? -75.42 : i === 3 ? -80.58 : -68.1 - i * 3.93;
-      m.box(s * 10.79, 7, end, 0.42, 14, 0.41, dark);
-      m.box(s * 10.52, 7, end, 0.13, 14, 0.084, bronze, metal);
-      if (s > 0) m.rib(3.41, end, 10.36, 0.15, dark, 0);
-    }
-    for (let i = 0; i < 14; i++) {
-      const x = 5.75 + 0.382 * i;
-      m.box(s * x, 7, -86.91, 0.191, 14, 0.57, concrete);
-    }
-    m.box(s * 6.08, 0.32, -86.84, 9.84, 0.64, 0.59, dark);
+    m.box(s * 2.15, 0.095, -71.4, 0.1, 0.19, 8.8, dark);
+    m.box(s * 2.14, 0.197, -71.4, 0.06, 0.014, 8.8, bronze, metal);
   }
-  f.slab(0, -78, 22, 22);
-  // A segmented backplane with a warm metal retaining band. The sites
-  // are offset from the tile faces just enough to avoid z fighting.
-  m.box(0, 7, z - 1.42, 22, 14, 0.76, dark);
-  const rotate = (g: T.BufferGeometry) => g.rotateX(elevation);
-  m.add(rotate(new T.CircleGeometry(r, 240)), 0, h, z, 0x15151c, finish.display);
-  m.add(
-    rotate(new T.CylinderGeometry(r + 0.15, r + 0.15, 0.25, 240).rotateX(Math.PI / 2)),
-    0,
-    h + 0.023,
-    z - 0.16,
-    iron,
-    metal,
-  );
-  for (const [a, d, c] of [
-    [r + 0.03, 0.03, iron],
-    [r + 0.076, 0.021, bronze],
-    [r + 0.17, 0.082, iron],
-    [r + 0.253, 0.016, bronze],
-  ] as const) {
-    m.add(rotate(new T.TorusGeometry(a, d, 12, 240)), 0, h, z - 0.021, c, metal);
-  }
-  for (let i = 0; i < 96; i++) {
-    const theta = (i * Math.PI) / 48;
-    m.add(
-      rotate(new T.BoxGeometry(0.035, 0.105, 0.034).translate(0, r + 0.18, 0.056).rotateZ(theta)),
-      0,
-      h,
-      z,
-      0x8e6e44,
-      metal,
-    );
-  }
-  // Pump shielding, crystal housing and the output relay above the portal.
-  const at = (d: number) =>
-    new V(0, detector.launch - d * Math.sin(elevation), sourceZ + d * Math.cos(elevation));
-  m.box(0, 3.56, -67.31, 1.3, 1.22, 0.62, iron, metal);
-  for (const [begin, end, rad, c] of [
-    [0.62, 0.9, 0.42, iron],
-    [0.26, 0.48, 0.42, iron],
-    [0.16, 0.33, 0.365, bronze],
-    [sag + 0.012, 0.17, 0.391, iron],
-  ] as const)
-    m.tube(at(begin), at(end), rad, c, metal, 64);
-  // The violet pump is visible at a shielded inspection port upstream
-  // of the filter. The outward face of the IR relay remains dark.
-  m.tube(at(0.48), at(0.62), 0.276, 0x433552, finish.optical, 64);
-  const sphere = new T.SphereGeometry(
-    relay.curvature,
-    96,
-    24,
-    0,
-    Math.PI * 2,
-    0,
-    Math.asin(relay.radius / relay.curvature),
-  );
-  const centre = at(relay.curvature);
-  sphere.rotateX(elevation - Math.PI / 2);
-  m.add(sphere, centre.x, centre.y, centre.z, 0x1c1c25, finish.relay);
-  for (const [d, r, t, c] of [
-    [sag, 0.377, 0.013, bronze],
-    [sag + 0.035, 0.395, 0.009, iron],
-    [0.144, 0.392, 0.013, bronze],
-    [0.216, 0.369, 0.012, iron],
-  ] as const) {
-    const mount = at(d);
-    m.add(rotate(new T.TorusGeometry(r, t, 8, 96)), mount.x, mount.y, mount.z, c, metal);
-  }
-  m.tube(at(0.418), at(0.466), 0.438, bronze, metal, 64);
-  m.tube(at(0.63), at(0.668), 0.438, bronze, metal, 64);
-  for (const s of [-1, 1]) {
-    m.box(s * 0.56, 3.44, -67.62, 0.12, 1.36, 0.38, bronze, metal);
-    m.box(s * 2.28, 2.1, -67.09, 0.16, 4.2, 0.18, bronze, metal);
-  }
+  return { rain, gallery, bend: m.mesh(material), floor: f.mesh(material) };
 }

@@ -16,7 +16,9 @@ import {
 import { roof, exitSine, eastWall } from '../src/grating.ts';
 import { directions } from '../src/sun.ts';
 import { lens, orbit, pointOnRay, absorber } from '../src/scan.ts';
-import { detector, pixel } from '../src/pairs.ts';
+import { imageRadius } from '../src/pairs.ts';
+import { structure } from '../src/court.ts';
+import { ground, court } from '../src/courtPlan.ts';
 
 // Run against the same triangles that are sent to WebGL. This catches
 // edge trim, wall faces and housings intruding into an otherwise valid path.
@@ -43,14 +45,32 @@ test('the sweep clears the header and reaches the absorber', () => {
   }
 });
 
-test('both cones have a clear path to the tilted face', () => {
-  const source = new V(0, detector.launch, detector.sourceZ);
-  for (let i = 0; i < 80; i++) {
-    const a = (Math.PI * i) / 40,
-      p = pixel(5 * Math.cos(a), 5 * Math.sin(a));
-    const end = new V(p.x, p.y, p.z);
-    const hit = first(gallery.observatory, source, end.clone().sub(source));
-    assert.ok(hit && hit.point.distanceTo(end) < 0.017);
+const chamber = structure(mat);
+test('the ceiling pupil and the entire projection are visible from the rim', () => {
+  const { x, z, bed, height } = court;
+  const source = new V(x, bed + height, z);
+  for (const eye of [new V(32, 1.62, -7.2), new V(24, 1.62, -5.8), new V(41, 1.62, 10)]) {
+    const lens = first(chamber, eye, source.clone().sub(eye));
+    assert.ok(lens && lens.point.distanceTo(source) < 0.002);
+    for (let i = 0; i < 32; i++) {
+      const a = (i * Math.PI) / 16;
+      const end = new V(x + imageRadius * Math.cos(a), bed, z + imageRadius * Math.sin(a));
+      for (const origin of [source, eye]) {
+        const hit = first(chamber, origin, end.clone().sub(origin));
+        assert.ok(hit && hit.point.distanceTo(end) < 0.002, JSON.stringify([origin, end, hit?.point]));
+      }
+    }
+  }
+});
+
+test('the walking surface follows the actual stone around the whole bowl', () => {
+  for (let i = 0; i < 130; i++) {
+    const a = 2.4 * i,
+      r = (11.5 * i) / 130;
+    const x = 32 + r * Math.cos(a),
+      z = 4 + r * Math.sin(a);
+    const hit = first(chamber, new V(x, 3, z), new V(0, -1, 0));
+    assert.ok(hit && Math.abs(hit.point.y - ground(x, z)) < 0.018);
   }
 });
 
@@ -95,4 +115,15 @@ test('the interpolated silver surface and the globe clear the mounting hardware'
       const ret = first(west.group, at, outgoing, 0.006);
       assert.ok(ret && Math.abs(ret.point.distanceTo(receiver) - globeRadius) < 0.003);
     }
+});
+
+test('the baffle hides the pump from the approach and admits an overhead inspection', () => {
+  const target = new V(court.x + 0.56, 13.16, court.z);
+  function visible(x, z) {
+    const eye = new V(x, ground(x, z) + 1.62, z);
+    const hit = first(chamber, eye, target.clone().sub(eye));
+    return hit && hit.point.distanceTo(target) < 0.001;
+  }
+  assert.ok(!visible(32, -7.5));
+  assert.ok(visible(32, 4));
 });
