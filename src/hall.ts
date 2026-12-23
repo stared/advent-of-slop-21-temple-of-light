@@ -1,8 +1,11 @@
-import { poolMesh, poolWidth, poolLength } from './basin.ts';
+import { closedEdge, well } from './oculus.ts';
+import { tilt } from './sun.ts';
+import { poolMesh } from './basin.ts';
+import { bathX, coping, poolWidth, poolLength, paddle, westBank } from './wake.ts';
 import { sourceX, sourceY, screenX, screenY, separation } from './lanterns.ts';
 import { loadStep, panelX, sheetSpacing } from './polariscope.ts';
 import * as T from 'three';
-import { optics, pivot } from './eclipse.ts';
+import { collector, optics, pivot } from './eclipse.ts';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const obstacles: [number, number, number, number][] = [];
@@ -35,7 +38,7 @@ function ring(
   horizontal = false,
 ) {
   const g = new T.RingGeometry(r - width, r, 192);
-  if (horizontal) g.rotateX(-Math.PI / 2);
+  if (horizontal) g.rotateX(Math.PI / 2);
   add(g, x, y, z, c, k);
 }
 function batch(mat: T.Material) {
@@ -47,7 +50,6 @@ function batch(mat: T.Material) {
 // Crossing the same bronze joint has the same meaning in each room.
 const doorTread = { edge: 22.42, width: 4.48, stone: 0x83796b };
 export const northTread = { edge: -15.1, width: 4.2, stone: 0xb8ac95 };
-const mirrorTread = { edge: 8.5, width: 7.1, stone: 0xb8ac95 };
 const treadDepth = 2.2;
 export const sidePanels = [
   { x: -10.64, z: 0.86, halfWidth: 4.08, halfDepth: 4.38 },
@@ -57,12 +59,42 @@ export const sidePanels = [
 export function contacts(x: number, z: number) {
   const on = ({ edge, width }: typeof doorTread) =>
     Math.abs(x) <= width / 2 && z <= edge && z >= edge - treadDepth;
-  return { atDoor: on(doorTread), inside: z <= 18.7, atBaths: on(mirrorTread) };
+  return { atDoor: on(doorTread), inside: z <= 18.7 };
 }
 
 export function build(mat: T.Material) {
   const hall = new T.Scene();
-  box(0, 15.1, 0, 30, 0.2, 38, basalt, 5);
+  // The actual opening is cut through the soffit. The well leans into the
+  // Sun. Its slight flare clears the entire disc even at the outer rim.
+  const ceiling = new T.Shape();
+  ceiling.moveTo(-15, -19).lineTo(-15, 19).lineTo(15, 19).lineTo(15, -19).closePath();
+  const hole = new T.Path();
+  hole.absarc(well.x, well.z, well.radius, 0, 2 * Math.PI, false);
+  ceiling.holes.push(hole);
+  add(new T.ShapeGeometry(ceiling, 128).rotateX(Math.PI / 2), 0, well.y, 0, basalt, 5);
+  const lip = well.radius + well.flare;
+  const lining = new T.CylinderGeometry(lip, well.radius, well.rise, 256, 1, true);
+  // Reverse the winding for the inside of the reveal, then shear the cylinder.
+  const index = lining.getIndex()!;
+  for (let i = 0; i < index.count; i += 3) {
+    const first = index.getX(i);
+    index.setX(i, index.getX(i + 1));
+    index.setX(i + 1, first);
+  }
+  lining.applyMatrix4(new T.Matrix4().makeShear(0, 0, tilt, 0, 0, 0));
+  lining.computeVertexNormals();
+  add(lining, well.x + (tilt * well.rise) / 2, well.y + well.rise / 2, well.z, concrete, 13);
+  add(
+    new T.CircleGeometry(lip + 0.001, 256).rotateX(Math.PI / 2),
+    well.x + tilt * well.rise,
+    well.y + well.rise,
+    well.z,
+    0xffffff,
+    14,
+  );
+  // The normally clear plane carries the returning instrument.
+  add(new T.CircleGeometry(well.radius, 256).rotateX(Math.PI / 2), well.x, well.y, well.z, iron, 15);
+  ring(well.x, well.y - 0.004, well.z, well.radius + 0.096, 0.09, bronze, 1, true);
   // A low service passage, sunk through the thick south wall.
   box(0, 9.3, 19.5, 30, 11.4, 1);
   box(0, 3.8, 29, 5.6, 0.4, 20, basalt, 7);
@@ -77,11 +109,12 @@ export function build(mat: T.Material) {
     }
     // Long edges of the shallow evaporation channels.
     for (const end of [-1, 1]) {
-      const x = (end < 0 ? 2.96 : 4.75) * s,
+      const x = (end < 0 ? bathX : 4.75) * s,
         z = end * 8.5;
       for (const q of [-1, 1]) {
-        box(x + q * 1.14, 0.074, z, 0.12, 0.15, 12.32, basalt);
-        box(x + q * 1.14, 0.15, z, 0.048, 0.009, 12.32, bronze, 1);
+        const rim = x + (q * (poolWidth + coping.width)) / 2;
+        box(rim, coping.top - 0.075, z, coping.width, 0.15, 12.32, basalt);
+        box(rim, 0.15, z, 0.021, 0.009, 12.32, 0x705238, 1);
         box(x, 0.074, z + q * 6.1, 2.2, 0.15, 0.12, basalt);
       }
       obstacles.push([x, z, 1.2, 6.16]);
@@ -313,14 +346,73 @@ export function build(mat: T.Material) {
     }
     obstacles.push([12.78, z, 0.13, 1.69]);
   }
-  // A silvered glass disc with fine brass joints, flush with the walking surface.
   // Ceiling coffers give the floor reflection a visible parallax cue.
   for (let i = -4; i <= 4; i++) box(i * 1.1, 14.84, 0, 0.14, 0.32, 37.9, concrete);
-  for (const r of [3.04, 3.16]) {
-    add(new T.TorusGeometry(r, 0.052, 10, 160).rotateX(-Math.PI / 2), 9.3, 14.946, -7.5, bronze, 1);
+  // The aperture has no moving rim. The leaf runs in two channels, with
+  // a screw and a captive nut outside each guide. Local z=0 is the cutting edge.
+  const length = -2 * closedEdge;
+  const guideZ = well.z + length / 2;
+  const leafY = well.y - well.lip - well.thickness / 2;
+  const shaftY = 14.66;
+  const screwX = 3.28;
+  for (const side of [-1, 1]) {
+    const railX = well.x + side * 3.095;
+    box(railX, 14.86, guideZ, 0.12, 0.28, 12.22, iron, 1);
+    box(railX - side * 0.05, 14.81, guideZ, 0.216, 0.04, 12.22, bronze, 1);
+    for (const end of [-1, 1]) {
+      box(railX - side * 0.045, 14.885, guideZ + end * 6.05, 0.24, 0.23, 0.12, iron, 1);
+      const x = well.x + screwX * side,
+        z = guideZ + end * 3.5;
+      box(x, 14.76, z, 0.31, 0.48, 0.22, iron, 1);
+      add(new T.CylinderGeometry(0.126, 0.126, 0.29, 32).rotateX(Math.PI / 2), x, shaftY, z, bronze, 1);
+      if (end === 1) {
+        box(x, 14.72, z + 0.5, 0.45, 0.56, 0.78, basalt);
+        for (const dz of [0.19, 0.79]) box(x, 14.72, z + dz, 0.47, 0.56, 0.037, iron, 1);
+      }
+    }
   }
   const architecture = new T.Group();
   architecture.add(batch(mat));
+  const screws = [-1, 1].map((side) => {
+    add(new T.CylinderGeometry(0.064, 0.064, 7, 32).rotateX(Math.PI / 2), 0, 0, 0, 0x88847b, 17);
+    const screw = batch(mat);
+    screw.position.set(well.x + screwX * side, shaftY, guideZ);
+    architecture.add(screw);
+    return screw;
+  });
+  // Pale anodized aluminium between the ribs catches the diffuse
+  // return from the stone while the shutter is still in silhouette.
+  box(0, 0, (length + 0.055) / 2, 6, well.thickness, length - 0.055, 0xdaddda, 16);
+  box(0, 0, 0.0275, 6, well.thickness, 0.055, bronze, 1);
+  // Shallow transverse stringers stiffen the long face. All sit behind
+  // the shoe and neither bearing projects over the beam.
+  for (let i = 0; i <= 4; i++) {
+    const z = 0.16 + ((length - 0.32) * i) / 4;
+    box(0, -0.109, z, 5.79, 0.092, 0.074, iron, 1);
+    box(0, -0.163, z, 5.79, 0.016, 0.135, 0x5c554e, 1);
+  }
+  for (const side of [-1, 1]) {
+    box(side * 2.89, -0.117, length / 2, 0.076, 0.108, length, iron, 1);
+    for (const z of [0.38, length - 0.38]) box(side * 2.975, -0.071, z, 0.065, 0.016, 0.47, bronze, 1);
+    // Drop arms clear the underside of the guides.
+    box(side * 2.89, -0.21, length / 2, 0.112, 0.14, 0.22, bronze, 1);
+    box(side * 3.06, shaftY - leafY, length / 2, 0.36, 0.091, 0.22, bronze, 1);
+    add(
+      new T.CylinderGeometry(0.115, 0.115, 0.36, 32).rotateX(Math.PI / 2),
+      side * screwX,
+      shaftY - leafY,
+      length / 2,
+      bronze,
+      1,
+    );
+  }
+  const slide = batch(mat);
+  function setSlide(edge: number) {
+    slide.position.set(well.x, leafY, well.z + edge);
+    for (const screw of screws) screw.rotation.z = (-(edge - closedEdge) * 2 * Math.PI) / well.lead;
+  }
+  setSlide(closedEdge);
+  architecture.add(slide);
   // The fluted face and a fine ceramic projection ground share a
   // honeycomb carrier. Its rotation axis is parallel to the floor.
   const extent = 2 * half;
@@ -339,21 +431,21 @@ export function build(mat: T.Material) {
   }
   const screen = batch(mat);
   screen.position.copy(pivot);
+  screen.rotation.z = collector;
   architecture.add(screen);
   hall.add(architecture);
   const pave = (x: number, z: number, w: number, d: number) => box(x, -0.11, z, w, 0.22, d, 0x676863, 3);
   pave(0, 0, 30, 4.8);
   for (const s of [-1, 1]) {
-    const x = s < 0 ? 2.96 : 4.75;
+    const x = s < 0 ? bathX : 4.75;
     pave(0, s * 16.8, 30, 4.4);
     pave(0, 8.5 * s, 2 * (x - poolWidth / 2), 12.2);
     const edge = x + poolWidth / 2;
     for (const side of [-1, 1]) pave((side * (15 + edge)) / 2, s * 8.5, 15 - edge, 12.2);
   }
   box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
-  // The first tread surrounds the sunlit patch. The second spans the
-  // walkway between the baths. Both have the same brass nosing.
-  for (const { edge, width, stone } of [doorTread, mirrorTread, northTread]) {
+  // Both door releases have a brass-edged tread.
+  for (const { edge, width, stone } of [doorTread, northTread]) {
     const z = edge - treadDepth / 2;
     box(0, 0.003, z, width, 0.006, treadDepth, iron, 1);
     box(0, 0.008, z, width - 0.08, 0.008, 2.08, stone, 8);
@@ -372,12 +464,24 @@ export function build(mat: T.Material) {
     }
   }
   const floor = batch(mat);
+  // One short section of the outer bank bridges the coping. A tread
+  // and a narrow, partly immersed shoe travel vertically together.
+  box(paddle.x, 0.014, paddle.z, paddle.tread, 0.028, paddle.length, iron, 1);
+  box(paddle.x, 0.029, paddle.z, paddle.tread - 0.052, 0.006, paddle.length - 0.052, 0x998e78, 8);
+  box(westBank + paddle.width / 2, 0.092, paddle.z, paddle.width, 0.234, paddle.length, bronze, 1);
+  for (const z of [paddle.z - 0.54, paddle.z + 0.54]) {
+    box(westBank - 0.246, 0.119, z, 0.063, 0.186, 0.056, iron, 1);
+    box(westBank - 0.107, 0.205, z, 0.337, 0.034, 0.056, iron, 1);
+  }
+  const plunger = batch(mat);
+  architecture.add(plunger);
   for (const s of [-1, 1])
     for (const side of [-1, 1]) {
-      floor.add(poolMesh(mat, side * (s < 0 ? 2.96 : 4.75), s * 8.5, poolWidth, poolLength));
+      floor.add(poolMesh(mat, side * (s < 0 ? bathX : 4.75), s * 8.5, poolWidth, poolLength));
     }
-  box(0, 9.5, -19.1, 30, 11, 0.2);
-  for (const s of [-1, 1]) box(s * 8.6, 2, -19.1, 12.8, 4, 0.2);
+  const limestone = 0xcac6b9;
+  box(0, 9.5, -19.1, 30, 11, 0.2, limestone);
+  for (const s of [-1, 1]) box(s * 8.6, 2, -19.1, 12.8, 4, 0.2, limestone);
   add(new T.CircleGeometry(3.27, 192), -10.56, 3.8, -18.61, 0xffffff, 4);
   const wall = batch(mat);
   hall.add(floor, wall);
@@ -390,7 +494,7 @@ export function build(mat: T.Material) {
     return leaf;
   });
   const northDoors = [-1, 1].map((s) => {
-    box(s * 1.1, 2, -19.33, 2.2, 4, 0.25, concrete);
+    box(s * 1.1, 2, -19.33, 2.2, 4, 0.25, basalt);
     for (const x of [0.05, 1.1, 2.06]) box(s * x, 2, -19.13, x < 1 ? 0.095 : 0.21, 4, 0.14, basalt);
     box(s * 0.028, 2, -19.05, 0.05, 4, 0.04, bronze, 1);
     const leaf = batch(mat);
@@ -406,5 +510,5 @@ export function build(mat: T.Material) {
     hall.add(leaf);
     return leaf;
   });
-  return { hall, architecture, screen, floor, wall, doors, northDoors, eastDoors };
+  return { hall, architecture, screen, slide, setSlide, plunger, floor, wall, doors, northDoors, eastDoors };
 }

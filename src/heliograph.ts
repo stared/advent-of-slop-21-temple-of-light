@@ -1,6 +1,6 @@
 import * as T from 'three';
 import {
-  inclination,
+  collector,
   pivot,
   imageDistance,
   pilot,
@@ -78,6 +78,26 @@ const vec3 pupil=vec3(${pupil.x},${pupil.y},${pupil.z});
 const float pupilRadius=${(optics.objective * 0.5) / magnification};
 const float field=${magnification * tangent};
 const float bore=${optics.perforation};
+const float pitchAngle=${(2 * Math.PI) / optics.blades};
+// Signed distance to the nearest supporting line of the diaphragm.
+float stopCoordinate(vec2 q){
+  float phase=atan(q.y,q.x+.0000001);
+  return length(q)*cos(phase-pitchAngle*round(phase/pitchAngle));
+}
+// Blade j occupies n_j.q >= a and n_(j+1).q < a. Neighbouring
+// blades slide along their common seam without changing shape.
+vec3 bladeMetal(vec2 q,float a){
+  float phase=atan(q.y,q.x+.0000001);
+  float j=floor((phase+acos(clamp(a/max(length(q),.00001),0.,1.)))/pitchAngle);
+  float angle=(j+.5)*pitchAngle;
+  vec2 axis=vec2(cos(angle),sin(angle));
+  vec2 along=vec2(axis.y,-axis.x);
+  vec2 local=vec2(dot(q,axis)-a/cos(.5*pitchAngle),dot(q,along));
+  float seam=sin(.5*pitchAngle)*local.y-abs(local.x)*cos(.5*pitchAngle);
+  float edge=smoothstep(.002,.021,seam);
+  float brush=noise(local*vec2(180.,12.));
+  return vec3(.034,.031,.026)*(.62+.16*cos(j*pitchAngle*5.)+.16*brush)*(.34+.66*edge);
+}
 const float pilotCentre=${pilot.middle},pilotPitch=${pilot.pitch},pilotRadius=${pilot.radius};
 vec2 pilotHole(vec2 q){
   float index=clamp(floor((q.x-pilotCentre)/pilotPitch+.5),-2.,2.);
@@ -87,11 +107,14 @@ vec2 pilotHole(vec2 q){
 // Limit the reflected shaft at the first face of the turning panel.
 // Transform the ray into the carrier frame and intersect its cross-section.
 // A grazing ray can pass beside it and continue towards the ceiling.
+vec2 panelNormal(){
+  float angle=${collector}+eclipse.y*${Math.PI};
+  return vec2(cos(angle),sin(angle));
+}
 bool behindScreen(vec3 x,vec2 slant){
-  if(x.y<8.)return false;
-  float angle=eclipse.y*${inclination};
-  float c=cos(angle),s=sin(angle);
-  mat2 inverseRotation=mat2(c,-s,s,c);
+  if(x.y<8.||abs(x.z-focus.y)>${optics.halfSize + 0.1})return false;
+  vec2 axis=panelNormal();
+  mat2 inverseRotation=mat2(axis.x,-axis.y,axis.y,axis.x);
   vec2 local=inverseRotation*(x.xy-vec2(${pivot.x},${pivot.y}));
   vec2 ray=inverseRotation*vec2(slant.x,-1.);
   vec2 div=1./mix(ray,vec2(.000001),lessThan(abs(ray),vec2(.000001)));
@@ -100,7 +123,7 @@ bool behindScreen(vec3 x,vec2 slant){
   vec2 lo=min(a,b),hi=max(a,b);
   float near=max(lo.x,lo.y);
   float far=min(hi.x,hi.y);
-  return far>max(.025,near);
+  return far>max(.025,near)&&abs(x.z-focus.y+slant.y*max(0.,near))<${optics.halfSize};
 }
 
 // Each ring has a multiple of six bores. Unwrap the angle to find
@@ -130,7 +153,8 @@ float perforations(vec3 x,float pixel){
   vec2 r=x.xz-focus-x.y*slope;
   if(eclipse.z<=0.||abs(length(r)-2.024)>.716)return 0.;
   vec2 hole=holeCentre(r);
-  float open=smoothstep(length(hole)-bore,length(hole)+bore,2.72*eclipse.z);
+  float radius=stopCoordinate(hole);
+  float open=smoothstep(radius-bore,radius+bore,${optics.radius}*eclipse.z);
   return open*pinholeAt(x,r,hole,15.-x.y,bore,pixel);
 }
 
@@ -165,11 +189,9 @@ float projection(vec3 x,float side,float softened){
   if(bright==0.)return 0.;
   if(side<0.){
     vec2 foot=pupil.xz-r.xz*pupil.y/r.y-focus;
-    float joint=length(foot)*abs(cos(3.*atan(foot.y,foot.x+.000001)))/3.;
-    // Penumbra of the recessed spacers between the six mirror leaves.
+    // The projected pupil softens the perimeter of the single mirror.
     float b=max(.0005,pupilRadius*at.y/r.y);
-    float gap=smoothstep(-b,b,joint+.006)-smoothstep(-b,b,joint-.006);
-    bright*=.84*(1.-gap)*(1.-smoothstep(1.2-b,1.2+b,length(foot)));
+    bright*=.84*(1.-smoothstep(1.2-b,1.2+b,length(foot)));
   }
   float intensity=${(optics.objective * 0.5) ** 2}*eclipse.w/(.2696*(size*size+pupilRadius*pupilRadius));
   return bright*intensity*pupilShadow(at,h,softened);

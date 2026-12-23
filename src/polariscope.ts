@@ -41,6 +41,8 @@ export function delayTable() {
 export const loadStep = Math.PI / 4;
 export const panelX = 11.55;
 export const sheetSpacing = 1.46;
+// Quarter-wave layer for green light, on the outside of the cover glass.
+export const film = { index: 1.38, glass: 1.52, thickness: 100 };
 export const glass = `
 uniform highp sampler2D delay;
 uniform sampler2D reflectedGlass;
@@ -62,11 +64,11 @@ vec3 stack(float a,float b,float distanceNm){
   }
   return 1.-(1.-a*a)*(1.-b*b)*sum/(1.-k*k);
 }
-vec3 coating(float cosine,float thickness){
-  float n=1.46,w=1.333;
+vec3 coating(float cosine){
+  float n=${film.index},w=${film.glass};
   float c=clamp(cosine,.0,1.),s2=1.-c*c;
   float f=sqrt(n*n-s2),g=sqrt(w*w-s2);
-  float path=2.*f*thickness;
+  float path=2.*f*${film.thickness}.;
   vec3 rs=stack((c-f)/(c+f),(f-g)/(f+g),path);
   f/=n*n;g/=w*w;
   vec3 rp=stack((c-f)/(c+f),(f-g)/(f+g),path);

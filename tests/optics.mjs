@@ -1,12 +1,14 @@
+import { closedEdge, edgeAt, travelTime, well, segment } from '../src/oculus.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import { build, obstacles, contacts } from '../src/hall.ts';
-import { condensate, circulation } from '../src/air.ts';
+import { condensate, circulation, lightColumns, mirrorHeat } from '../src/air.ts';
 import { directions, tilt, solarRadius } from '../src/sun.ts';
 import { arrival, stride, walkSpeed, runSpeed } from '../src/motion.ts';
 
 const room = build(new T.MeshBasicMaterial({ side: T.DoubleSide }));
+room.setSlide(-closedEdge);
 room.hall.updateMatrixWorld(true);
 const V = T.Vector3;
 
@@ -97,6 +99,34 @@ test('mixing makes droplets and sustained circulation keeps moisture in the hall
   assert.ok(average > 20 && average < 120);
   assert.notDeepEqual(data, before);
   air.texture.dispose();
+  air.columns.dispose();
+});
+
+test('the two optical paths meet at the mirror and integrate the same air in opposite directions', () => {
+  const w = 60,
+    h = 30,
+    d = 76;
+  const fog = new Uint8Array(2 * w * h * d);
+  const columns = lightColumns(fog, w, h, d);
+  const { data, width } = columns.texture.image;
+  const mid = (width - 1) / 2;
+  const at = (y, channel) => data[4 * (mid + width * (y + (h + 1) * mid)) + channel];
+  fog.fill(200);
+  columns.update();
+  for (let y = 0; y <= h; y++) {
+    assert.equal(at(y, 1), Math.round(100 * (1 - y / h)));
+    assert.equal(at(y, 3), Math.round(100 * (1 + y / h)));
+  }
+  // One dense half-room. From the central intercept, all the haze is
+  // upstream of the mirror and none can attenuate the return again.
+  for (let i = 0; i < fog.length; i += 2) fog[i + 1] = (i / 2) % w < w / 2 ? 0 : 240;
+  columns.update();
+  assert.equal(at(h, 1), 0);
+  assert.equal(at(0, 1), at(0, 3));
+  assert.ok(Math.abs(at(0, 1) - 120) <= 1);
+  assert.ok(Math.abs(at(h, 3) - 120) <= 1);
+  assert.equal(at(h, 2), 200);
+  columns.texture.dispose();
 });
 
 test('walk, sprint and coast cover the same distance at different frame rates', () => {
@@ -118,65 +148,75 @@ test('walk, sprint and coast cover the same distance at different frame rates', 
   assert.ok(Math.abs(travel(60).z + walkSpeed + runSpeed) < 0.001);
 });
 
-test('each threshold gives the visitor time to stop without advancing to the next event', () => {
+test('entry activates one uninterrupted slide, even if the visitor waits at the entrance', () => {
   const advance = arrival();
-  const wait = (seconds, z) => {
+  const wait = (seconds, z, x = 0) => {
     let state;
-    for (let i = 0; i < Math.round(120 * seconds); i++) {
-      state = advance(1 / 120, contacts(0, z));
-    }
+    for (let i = 0; i < Math.round(120 * seconds); i++) state = advance(1 / 120, contacts(x, z));
     return state;
   };
   assert.equal(wait(5, 25).gap, 0);
   assert.equal(wait(4, 21).gap, 2.04);
   assert.equal(wait(10, 21).opening, 0);
-  assert.equal(wait(0.8, 17).opening, 0);
-  const slit = wait(1, 17).opening;
-  assert.ok(slit > 0 && slit < 0.2);
-  assert.equal(wait(0.5, 17).opening, slit);
-  assert.equal(wait(4, 17).opening, 1);
-  assert.equal(wait(30, 8.6).alignment, 0);
-  assert.ok(wait(0.1, 8.4).alignment > 0);
-  assert.equal(wait(5, 17).alignment, 1);
-});
-
-test('even a sprint keeps the door, iris and mirror events separate and one-shot', () => {
-  const advance = arrival();
-  const events = [];
-  let previous = { gap: 0, opening: 0, alignment: 0 };
-  let firstLight, fullLight;
-  for (let i = 0; i < 1800; i++) {
-    const t = i / 60;
-    const z = 36 - runSpeed * Math.min(t, 24 - t);
-    const state = advance(1 / 60, contacts(0, z));
-    for (const cue of ['release', 'settle', 'shutter', 'shift']) if (state[cue]) events.push([cue, t]);
-    for (const key of ['gap', 'opening', 'alignment']) assert.ok(state[key] >= previous[key]);
-    if (state.opening > 0) firstLight ??= t;
-    if (state.opening === 1) fullLight ??= t;
-    previous = state;
+  assert.equal(wait(1.35, 17).opening, 0);
+  let edge = wait(0.35, 17).edge;
+  assert.ok(edge > -well.radius && edge < -well.mirror);
+  for (let j = 0; j < 46; j++) {
+    const next = wait(0.25, 17).edge;
+    assert.ok(Math.abs((next - edge) * 4 - well.speed) < 1e-10);
+    edge = next;
   }
-  assert.deepEqual(
-    events.map(([cue]) => cue),
-    ['release', 'settle', 'shutter', 'shift'],
-  );
-  assert.ok(firstLight > events[1][1] + 0.8);
-  assert.ok(fullLight - firstLight >= 5);
-  assert.ok(events[3][1] > fullLight + 1.7);
-  assert.equal(previous.alignment, 1);
+  assert.equal(wait(2, 17).parked, true);
+  assert.equal(wait(0.5, 8).edge, -closedEdge);
+  assert.equal(wait(3, 21).opening, 1);
 });
 
-test('walking down either side aisle bypasses the brass tread', () => {
-  for (const x of [-7, 7]) {
-    const advance = arrival();
-    advance(4, contacts(0, 21));
-    advance(10, contacts(0, 16));
-    for (let i = 0; i < 200; i++) {
-      const state = advance(0.05, contacts(x, 16 - i * 0.1));
-      assert.equal(state.alignment, 0);
-      assert.equal(state.shift, false);
+test('a sprint starts the shutter independently of the door stop, even when doubling back', () => {
+  for (const hz of [15, 30, 60, 120])
+    for (const x of [0, -7, 7]) {
+      const tick = arrival();
+      const events = [];
+      let prior = closedEdge,
+        first,
+        last;
+      for (let i = 0; i < hz * 30; i++) {
+        const t = i / hz;
+        const z = 36 - runSpeed * Math.min(t, 12 - t);
+        const state = tick(1 / hz, contacts(z < 17 ? x : 0, z));
+        for (const cue of ['release', 'settle', 'shutter', 'seated']) if (state[cue]) events.push(cue);
+        assert.ok(state.edge >= prior);
+        if (state.opening > 0) first ??= t;
+        if (state.opening === 1) last ??= t;
+        prior = state.edge;
+      }
+      assert.deepEqual(events, ['release', 'shutter', 'settle', 'seated']);
+      assert.ok(Math.abs(last - first - (2 * well.radius) / well.speed) <= 1 / hz);
     }
-    assert.ok(advance(0.1, contacts(0, 7.4)).shift);
+});
+
+test('the first reflection is delayed by the distance to the mirror alone', () => {
+  const edgeTime = (r) => travelTime / 2 - r / well.speed;
+  const start = edgeTime(well.radius);
+  const first = edgeTime(well.mirror);
+  assert.ok(first - start > 3.4);
+  assert.ok(Math.abs(edgeAt(first) + well.mirror) < 1e-10);
+  for (let j = 0; j <= 200; j++) {
+    const t = (j / 200) * travelTime;
+    const edge = edgeAt(t);
+    const current = segment(well.radius, edge);
+    const other = segment(well.radius, edgeAt(travelTime - t));
+    assert.ok(Math.abs(current.fraction + other.fraction - 1) < 1e-10);
+    assert.ok(Math.abs(current.fraction * current.centre - other.fraction * other.centre) < 1e-10);
+    assert.ok(Number.isFinite(current.centre) && current.centre <= edge + well.runout + 1e-8);
   }
+});
+
+test('the anti-dew bed supplies heat only locally and does not create moisture', () => {
+  assert.ok(mirrorHeat(0, 0, -7.5) > 4);
+  assert.ok(mirrorHeat(0, 4, -7.5) < 0.06);
+  assert.ok(mirrorHeat(3, 0, -7.5) < 0.001);
+  assert.equal(condensate(0.5, mirrorHeat(0, 0, -7.5)), 0);
+  for (let j = 0; j <= 100; j++) assert.ok(condensate(j / 100, 1) <= condensate(j / 100));
 });
 
 test('a volume update is independent of intermediate frame times and uses the right pools', () => {

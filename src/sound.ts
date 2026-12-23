@@ -1,3 +1,4 @@
+import { well, closedEdge } from './oculus.ts';
 import { fold, axisZ } from './crossing.ts';
 import { MathUtils, Vector3, type PerspectiveCamera } from 'three';
 import { arches, span, launchHeight, schedule, filled } from './jet.ts';
@@ -74,6 +75,9 @@ function impacts(ctx: AudioContext, rate: number, seconds: number, maxRadius: nu
 
 export function acoustics(camera: PerspectiveCamera) {
   const ctx = new AudioContext();
+  // Creating the device and synthesizing the buffers can block the main
+  // thread. Prepare while the shaders compile, play only after input.
+  void ctx.suspend();
   const output = ctx.createGain();
   output.gain.value = 1.48;
   output.connect(ctx.destination);
@@ -196,12 +200,11 @@ export function acoustics(camera: PerspectiveCamera) {
     sound.start(ctx.currentTime + point.distanceTo(camera.position) / 343);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) void ctx.suspend();
-    else void ctx.resume();
-  });
-
   return {
+    playback(on: boolean) {
+      if (on) void ctx.resume();
+      else void ctx.suspend();
+    },
     listen,
     water,
     relay(x: number, z: number) {
@@ -209,9 +212,6 @@ export function acoustics(camera: PerspectiveCamera) {
     },
     release() {
       contact(latch, new Vector3(0, 3.1, 19.5), 0.28, passage);
-    },
-    settle() {
-      for (const side of [-1, 1]) contact(stop, new Vector3(side * 2.1, 0.2, 19.5), 0.095, passage);
     },
     waterGate(seated: boolean, high: boolean) {
       contact(
@@ -234,11 +234,9 @@ export function acoustics(camera: PerspectiveCamera) {
       const offset = new Vector3(0, 0, (seated ? -1 : 1) * 2.68);
       contact(seated ? bearing : latch, pivot.clone().add(offset), seated ? 0.71 : 0.38, hall);
     },
-    shift() {
-      contact(latch, new Vector3(11.37, 15, -7.5), 0.58, hall);
-    },
-    shutter() {
-      contact(iris, new Vector3(11.37, 15, -7.5), 0.83, hall);
+    shutter(seated: boolean) {
+      const rail = new Vector3(well.x, well.y - 0.1, well.z + (seated ? -closedEdge : closedEdge));
+      contact(seated ? bearing : latch, rail, seated ? 0.32 : 0.56, hall);
     },
   };
 }

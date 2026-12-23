@@ -1,8 +1,8 @@
-import { longWaves } from './basin.ts';
+import { waterOptics } from './basin.ts';
 import { foldLight } from './fold.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
-import { vertexWithWater } from './light.ts';
+import { vertexShader } from './light.ts';
 import { tilt } from './sun.ts';
 import { sunlight, solarTable, resolution, obliquity } from './eclipse.ts';
 import { photosphere } from './heliograph.ts';
@@ -35,7 +35,7 @@ const vec3 sky=vec3(.36,.60,.82);
 
 ${finishes}
 ${foldLight}
-${longWaves}
+${waterOptics}
 float noise(vec2 q){return texture2D(grain,q/512.).r-.5;}
 vec3 integralTo(float nm){
   float index=clamp(nm-${low}.,0.,${high - low}.);
@@ -157,27 +157,15 @@ vec3 scatter(vec3 ro,vec3 rd,float limit){
   return max(vec3(0.),result);
 }
 
-// Trace the disturbed reflection to the chamber envelope and project
-// into the virtual camera. Use the same wave gradients when looking
-// through the water to the dark stone lining below the surface.
+// These isolated side pools have no moving source. The virtual camera
+// supplies the undistorted reflection at the actual water plane.
 vec3 poolColour(vec3 v,vec2 screen,vec3 illumination){
-  vec3 wave=elevation(p.xz);
-  vec3 normal=normalize(vec3(wave.x,1.,wave.z));
-  vec3 r=reflect(-v,normal);
-  vec3 gap=vec3(18.,22.,28.5)-sign(r)*(p-vec3(34.,0.,-44.5));
-  vec3 times=gap/max(abs(r),vec3(.0000001));
-  float reach=min(times.x,min(times.y,times.z));
-  vec3 hit=p+r*max(0.,reach);
-  vec4 q=projectionMatrix*viewMatrix*vec4(hit.x,-hit.y,hit.z,1.);
-  vec2 uv=q.xy/max(q.w,.001)*.5+.5;
-  uv.x=1.-uv.x;
-  vec2 edge=min(uv,1.-uv);
-  float support=smoothstep(.0,.045,min(edge.x,edge.y))*smoothstep(.0,.04,r.y);
-  vec3 image=textureLod(reflectedFloor,mix(screen,uv,support),.5).rgb;
+  vec3 normal=vec3(0.,1.,0.);
+  vec3 image=textureLod(reflectedFloor,screen,.5).rgb;
   vec3 d=refract(-v,normal,etaWater);
   vec2 centre=vec2(32.,-44.5)+sign(p.xz-vec2(32.,-44.5))*vec2(6.6,18.);
   vec2 wall=bankDistances(p.xz-centre,vec2(4.35,7.56),d.xz);
-  float toBed=-(1.08+wave.y)/d.y;
+  float toBed=-1.08/d.y;
   float lengthInside=min(toBed,min(wall.x,wall.y));
   vec3 bed=p+d*lengthInside;
   vec2 stone=lengthInside>=toBed?bed.xz:(wall.x<wall.y?bed.zy:bed.xy);
@@ -185,9 +173,7 @@ vec3 poolColour(vec3 v,vec2 screen,vec3 illumination){
   vec3 absorbed=exp(-vec3(.54,.185,.126)*lengthInside);
   vec3 returnLight=vec3(.21,.236,.218)*illumination*lining.colour;
   vec3 under=returnLight*absorbed+vec3(.024,.043,.053)*illumination*(1.-absorbed);
-  float c=clamp(dot(normal,v),0.,1.),g=sqrt(1./(etaWater*etaWater)+c*c-1.);
-  float rs=(c-g)/(c+g),rp=(c-etaWater*etaWater*g)/(c+etaWater*etaWater*g);
-  return mix(under,image,(rs*rs+rp*rp)*.5);
+  return mix(under,image,waterReflectance(dot(normal,v)));
 }
 
 vec3 indirect(vec3 at,vec3 nn,float r){
@@ -302,7 +288,7 @@ export function daylight(uniforms: Record<string, T.IUniform>) {
   const angles = sunlight.map(() => new T.Vector2());
   const gap = { value: 0 };
   const mat = new T.ShaderMaterial({
-    vertexShader: vertexWithWater(longWaves),
+    vertexShader,
     fragmentShader: fragment,
     uniforms: {
       ...uniforms,

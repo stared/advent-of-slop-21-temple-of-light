@@ -1,4 +1,5 @@
 import { MathUtils, Vector3 } from 'three';
+import { edgeAt, travelTime, well } from './oculus.ts';
 
 export const walkSpeed = 1.55;
 export const runSpeed = 3.95;
@@ -16,44 +17,28 @@ export function stride(velocity: Vector3, target: Vector3, dt: number, displacem
   velocity.lerp(target, change);
 }
 
-const latch = 0.9;
-const narrow = 6.1;
-const hold = 1.8;
-const finish = 4.5;
+const latch = 0.68;
 const settled = 3.18;
 
 export function arrival() {
   let door = 0,
-    iris = 0,
-    slide = 0;
-  let entered = false,
-    approached = false;
+    elapsed = 0;
+  let entered = false;
 
-  return function advance(
-    dt: number,
-    { atDoor, inside, atBaths }: { atDoor: boolean; inside: boolean; atBaths: boolean },
-  ) {
+  return function advance(dt: number, { atDoor, inside }: { atDoor: boolean; inside: boolean }) {
     const release = door === 0 && atDoor;
     const previousDoor = door;
     if (release || door > 0) door += dt;
     const settle = previousDoor < settled && door >= settled;
     const gap = 2.04 * MathUtils.smoothstep(door, 0.16, settled);
-
-    // Latch each crossing once. A quick visitor can cross the next sill
-    // while the mechanism is still finishing its previous movement.
     entered ||= inside;
-    approached ||= atBaths;
-    const previousIris = iris;
-    if (entered && door >= settled) iris += Math.min(dt, door - settled);
-    const shutter = previousIris < latch && iris >= latch;
-
-    // First a small opening, then a short rest before the blades draw apart.
-    const opening =
-      0.12 * MathUtils.smootherstep(iris, latch, 1.7) + 0.88 * MathUtils.smoothstep(iris, 2.45, narrow);
-    const ready = iris - narrow - hold;
-    const shift = approached && ready > 0 && slide === 0;
-    if (approached && ready > 0) slide += Math.min(dt, ready);
-    const alignment = MathUtils.smootherstep(slide, 0, finish);
-    return { release, settle, shutter, shift, gap, opening, alignment, entered };
+    const before = elapsed - latch;
+    if (entered && door > 0) elapsed += dt;
+    const time = elapsed - latch;
+    const shutter = before < 0 && time >= 0;
+    const seated = before < travelTime && time >= travelTime;
+    const edge = edgeAt(time);
+    const opening = MathUtils.clamp((edge + well.radius) / (2 * well.radius), 0, 1);
+    return { release, settle, shutter, seated, gap, edge, opening, entered, parked: time >= travelTime };
   };
 }

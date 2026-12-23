@@ -1,3 +1,4 @@
+import { closedEdge } from '../src/oculus.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
@@ -10,6 +11,7 @@ import {
   tangent,
   pilot,
   plateAt,
+  stopFraction,
   homecoming,
   pupil,
   obliquity,
@@ -27,6 +29,7 @@ const screenUp = new V(1, tilt, 0).normalize();
 const entranceAxis = new V(tilt, 1, 0).normalize();
 const across = new V(1, -tilt, 0).normalize();
 const room = build(new T.MeshBasicMaterial({ side: T.DoubleSide }));
+room.setSlide(-closedEdge);
 function close(a, b, tol = 1e-8) {
   assert.ok(Math.abs(a - b) < tol, `${a} vs ${b}`);
 }
@@ -103,7 +106,7 @@ test('the overhead bores all have an unobstructed path to the entrance tread', (
   }
 });
 
-test('the array is a set of separated images outside the mirror and within the original iris', () => {
+test('the array is a set of separated images outside the mirror and inside the open diaphragm', () => {
   const semimajor = optics.height * obliquity ** 2 * tangent + optics.perforation;
   for (let j = 0; j < 5; j++) {
     const r = 1.44 + optics.spacing * j;
@@ -112,6 +115,22 @@ test('the array is a set of separated images outside the mirror and within the o
     assert.ok(r * Math.sin(Math.PI / (30 + 6 * j)) > semimajor);
   }
   assert.ok(optics.spacing > 2 * semimajor);
+});
+
+test('the return diaphragm admits the area inside every blade and the circular bore', () => {
+  const step = (2 * Math.PI) / optics.blades;
+  for (const a of [0, 0.001, 0.1, 0.286, 0.7, 1.2, 2.1, 2.68, 2.73, 2.77]) {
+    for (const radius of [1.2, optics.radius]) {
+      let sum = 0;
+      const count = 16384;
+      for (let j = 0; j < count; j++) {
+        const theta = step * ((j + 0.5) / count - 0.5);
+        const reach = Math.min(radius, a / Math.cos(theta));
+        sum += reach * reach;
+      }
+      close(stopFraction(radius, a), sum / (count * radius ** 2), 1e-8);
+    }
+  }
 });
 
 test('a narrow beam stays on the moving panel which locks before the telescope opens', () => {

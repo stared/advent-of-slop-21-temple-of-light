@@ -80,6 +80,8 @@ export const optics = {
   positive: 3.36,
   negative: -0.3,
   height: 15,
+  radius: 2.77,
+  blades: 12,
   z: -7.5,
   axisY: 11.2,
   skin: 0.14,
@@ -99,6 +101,10 @@ export const pupil = new T.Vector3(tilt * optics.height, optics.height, optics.z
 export const pilot = { middle: 0.928, pitch: 0.068, radius: 0.0034 };
 export const imageDistance = pupilOffset + (optics.height + optics.axisY) * obliquity - optics.skin;
 export const inclination = Math.PI / 2 + Math.atan(tilt);
+// Both faces meet the chief ray head-on. A half-turn exchanges the
+// fluted collector and the projection ground without moving the pivot.
+export const collector = inclination - Math.PI;
+export const screenAngle = (turn: number) => collector + Math.PI * turn;
 export function heliographRay(u: number, v: number, dx = 0, dz = 0) {
   const k = new T.Vector3(-tilt, -1, 0).normalize(),
     horizontal = new T.Vector3(1, -tilt, 0).normalize();
@@ -116,14 +122,34 @@ export function heliographRay(u: number, v: number, dx = 0, dz = 0) {
 
 const ease = T.MathUtils.smootherstep;
 export const witnessRadius = 0.286;
+
+// Fraction of a coaxial disc inside the straight blades. When only
+// the corners protrude, the excluded circular caps are disjoint.
+export function stopFraction(radius: number, apothem: number) {
+  if (apothem <= 0) return 0;
+  if (apothem >= radius) return 1;
+  const half = Math.PI / optics.blades;
+  const q = apothem / radius;
+  if (q <= Math.cos(half)) return (q * q * Math.tan(half)) / half;
+  return 1 - (Math.acos(q) - q * Math.sqrt(1 - q * q)) / half;
+}
+
+// Constant feed between short run-in and run-out ramps.
+function bladeTravel(t: number, start: number, stop: number) {
+  const f = T.MathUtils.clamp((t - start) / (stop - start), 0, 1);
+  const a = 0.1;
+  if (f < a) return (f * f) / (2 * a * (1 - a));
+  if (f > 1 - a) return 1 - (1 - f) ** 2 / (2 * a * (1 - a));
+  return (f - a / 2) / (1 - a);
+}
 export function plateAt(t: number) {
   // A small stop stays open while the trunnions turn. The beam is
   // extinguished only for the change of optics behind the iris.
-  const fraction = witnessRadius / 2.77;
+  const fraction = witnessRadius / optics.radius;
   return {
-    close: (1 - fraction) * ease(t, 1.3, 6.6) + fraction * ease(t, 12.9, 13.8),
+    close: (1 - fraction) * bladeTravel(t, 1.3, 6.6) + fraction * bladeTravel(t, 12.9, 13.8),
     turn: ease(t, 6.3, 12.9),
-    holes: ease(t, 13.9, 16.3),
+    holes: bladeTravel(t, 13.9, 16.3),
     lens: ease(t, 16.9, 20.45),
   };
 }

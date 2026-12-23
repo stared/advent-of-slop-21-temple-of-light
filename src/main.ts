@@ -1,3 +1,5 @@
+import { paddle, wavemaker } from './wake.ts';
+import { well, segment, closedEdge } from './oculus.ts';
 import { angleMirrors } from './return.ts';
 import { visitor } from './visitor.ts';
 import { lanternShadows } from './lanterns.ts';
@@ -9,7 +11,7 @@ import { causticMap } from './basin.ts';
 import { vision } from './vision.ts';
 import { circulation } from './air.ts';
 import { solarShadows } from './sun.ts';
-import { sunlight, homecoming, inclination } from './eclipse.ts';
+import { sunlight, homecoming, screenAngle, stopFraction } from './eclipse.ts';
 import { projectionShadows } from './heliograph.ts';
 import * as T from 'three';
 import { build, obstacles, contacts, sidePanels } from './hall.ts';
@@ -71,7 +73,11 @@ grain.generateMipmaps = true;
 grain.needsUpdate = true;
 const air = circulation();
 const highAir = circulation(true);
+const pool = wavemaker();
 const uniforms = {
+  wake: { value: pool.texture },
+  waterLevel: { value: 0 },
+  disturbed: { value: false },
   delay: { value: delayTable() },
   reflectedGlass: { value: null as T.Texture | null },
   lift: { value: 0 },
@@ -87,6 +93,7 @@ const uniforms = {
   projectionDepth: { value: null as T.DepthTexture | null },
   solarDepth: { value: null as T.DepthTexture | null },
   cloud: { value: air.texture },
+  columns: { value: air.columns },
   cloudBlend: { value: 0 },
   seconds: { value: 0 },
   grain: { value: grain },
@@ -94,6 +101,8 @@ const uniforms = {
   reflectedWall: { value: null as T.Texture | null },
   lanternDepth: { value: null as T.DepthTexture | null },
   opening: { value: 0 },
+  edgeZ: { value: closedEdge },
+  floorBounce: { value: new T.Vector3() },
   alignment: { value: 0 },
   gate: { value: 0 },
   bays: { value: new T.Vector2() },
@@ -102,7 +111,8 @@ const uniforms = {
 };
 const bath = causticMap(uniforms, optics);
 const mat = new T.ShaderMaterial({ vertexShader: hallVertex, fragmentShader, uniforms });
-const { hall, architecture, screen, floor, wall, doors, northDoors, eastDoors } = build(mat);
+const { hall, architecture, screen, setSlide, plunger, floor, wall, doors, northDoors, eastDoors } =
+  build(mat);
 const { person, place } = visitor(mat);
 let legAngle = 0;
 hall.add(person);
@@ -115,7 +125,7 @@ uniforms.projectionVP.value = heliograph.matrix;
 const home = homecoming();
 uniforms.solarDepth.value = solar.depth;
 const dustGeometry = new T.BufferGeometry();
-const motes = new Float32Array(5700 * 3);
+const motes = new Float32Array(2180 * 3);
 for (let i = 0; i < motes.length; i += 3) {
   if (i < 900) {
     motes[i] = Math.random() * 4 - 1.6;
@@ -169,7 +179,7 @@ function resize() {
   camera.updateProjectionMatrix();
   frame.setSize(w, h);
   cornerView.setSize(Math.ceil(w * 0.36), Math.ceil(h * 0.36));
-  floorView.setSize(Math.ceil(w * 0.59), Math.ceil(h * 0.59));
+  floorView.setSize(Math.ceil(w * 0.8), Math.ceil(h * 0.8));
   for (const map of angleMaps) map.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
   foldMap.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
   glassView.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
@@ -301,7 +311,10 @@ function draw(dt: number) {
     shadowPose.copy(pose);
     poseLeg = legAngle;
   }
-  if (entranceVisible && (uniforms.opening.value > 0 || uniforms.eclipse.value.z > 0)) {
+  uniforms.disturbed.value = pool.active;
+  uniforms.waterLevel.value = pool.mean;
+  if (pool.active && entranceVisible) pool.update();
+  if (pool.active && entranceVisible && uniforms.opening.value > 0) {
     uniforms.bed.value = null;
     bath.draw(renderer);
     uniforms.bed.value = bath.texture;
@@ -380,11 +393,14 @@ function draw(dt: number) {
 }
 
 let sound: ReturnType<typeof acoustics> | undefined;
-function listen() {
-  if (!sound && window.AudioContext) sound = acoustics(camera);
+function prepareSound() {
+  try {
+    if (window.AudioContext) return acoustics(camera);
+  } catch {
+    // A browser may require the gesture even to allocate an audio device.
+    // If audio is unavailable the walk must still work.
+  }
 }
-window.addEventListener('pointerdown', listen, { once: true });
-window.addEventListener('keydown', listen, { once: true });
 const keys = new Set<string>();
 let yaw = 0,
   pitch = 0.26,
@@ -420,30 +436,44 @@ function arrive(dt: number) {
   wing.advance(dt);
   if (travel.release) sound?.north(false);
   if (travel.settle) sound?.north(true);
+  const pressed =
+    Math.abs(pos.x - paddle.x) < paddle.tread / 2 && Math.abs(pos.z - paddle.z) < paddle.length / 2;
+  plunger.position.y = -pool.step(dt, pressed);
   const on = contacts(pos.x, pos.z);
   const returned = returnedToHall(pos.x, pos.z);
-  // A walk along the outer aisles can miss the second tread. The returning
-  // carriage has to reach the axis before the eclipse slide can engage.
-  on.atBaths ||= returned;
   const state = advance(dt, on);
   if (state.release) sound?.release();
-  if (state.settle) sound?.settle();
-  if (state.shutter) sound?.shutter();
-  if (state.shift) sound?.shift();
+  // The door runs out against a soft stop. Leave the distant release
+  // audible even when a normal stride brings the two events together.
+  if (state.shutter) sound?.shutter(false);
+  if (state.seated) sound?.shutter(true);
 
   doorGap = state.gap;
   uniforms.gate.value = doorGap;
   doors[0]!.position.x = -doorGap;
   doors[1]!.position.x = doorGap;
-  const cycle = home(dt, returned, state.alignment === 1);
+  const cycle = home(dt, returned, state.parked);
   if (cycle.shutter) sound?.hood(false);
   if (cycle.movement) sound?.trunnion(false);
   if (cycle.lock) sound?.trunnion(true);
   if (cycle.uncap) sound?.hood(true);
-  screen.rotation.z = cycle.turn * inclination;
+  screen.rotation.z = screenAngle(cycle.turn);
   uniforms.eclipse.value.set(cycle.close, cycle.turn, cycle.holes, cycle.lens);
-  uniforms.opening.value = state.opening * (1 - cycle.close);
-  uniforms.alignment.value = state.alignment;
+  setSlide(state.edge);
+  uniforms.edgeZ.value = state.edge;
+  // The secondary stop is interlocked with the parked slide. They
+  // can never both clip the same opening, so their fractions factor.
+  const apothem = well.radius * (1 - cycle.close);
+  const beam = segment(well.radius, state.edge);
+  const mirror = segment(well.mirror, state.edge);
+  const flux = beam.fraction * stopFraction(well.radius, apothem);
+  uniforms.opening.value = flux;
+  uniforms.alignment.value = mirror.fraction * stopFraction(well.mirror, apothem);
+  uniforms.floorBounce.value.set(
+    beam.centre,
+    mirror.centre,
+    Math.max(0, flux - uniforms.alignment.value * (well.mirror / well.radius) ** 2),
+  );
   if (state.entered) {
     const bays = uniforms.bays.value;
     sidePanels.forEach(({ x, z, halfWidth, halfDepth }, i) => {
@@ -559,9 +589,17 @@ heliograph.update(renderer);
 person.visible = false;
 wing.prime(renderer, frame.samples);
 void renderer.compileAsync(hall, camera);
+const ready = prepareSound();
+function listen() {
+  sound ??= ready ?? prepareSound();
+  sound?.playback(true);
+}
+window.addEventListener('pointerdown', listen, { once: true });
+window.addEventListener('keydown', listen, { once: true });
 let previous: number | undefined;
 document.addEventListener('visibilitychange', () => {
   previous = undefined;
+  sound?.playback(!document.hidden);
 });
 renderer.setAnimationLoop((time) => {
   const dt = previous === undefined ? 0 : Math.min(0.1, (time - previous) * 0.001);

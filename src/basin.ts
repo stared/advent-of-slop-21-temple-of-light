@@ -1,52 +1,9 @@
-import { glass } from './polariscope.ts';
 import * as T from 'three';
 import { waterIndex } from './jet.ts';
 
-// Rectangular stilling basins, with weak continuous forcing from the
-// recirculation slots. Linear standing modes close against all four walls.
-export const depth = 0.66;
-export const poolWidth = 2.16;
-export const poolLength = 12.08;
-export const bedWidth = poolWidth + depth + 0.04;
-export const mapSize = 1280;
-export const bathX = 2.96;
-export const bathZ = -8.5;
-export const centreZ = -7.5;
-const harmonics = [
-  [3, 20, 0.0095, 0.43],
-  [9, 19, 0.0051, 1.35],
-  [4, 52, 0.0034, 1.72],
-  [16, 49, 0.0031, 2.4],
-  [13, 95, 0.0023, 4.7],
-  [24, 42, 0.00177, 3.8],
-  [8, 148, 0.00149, 2.9],
-  [22, 103, 0.0016, 5.25],
-  [27, 134, 0.00133, 1.1],
-  [16, 224, 0.00082, 3.2],
-];
-function modesFor(width: number, length: number, depth: number, scale: number) {
-  return harmonics.map(([m, n, amplitude, phase]) => {
-    const x = (m! * Math.PI) / width,
-      z = (n! * Math.PI) / length;
-    const k = Math.hypot(x, z);
-    const omega = Math.sqrt((9.81 * k + 7.2e-5 * k ** 3) * Math.tanh(k * depth));
-    return { x, z, amplitude: amplitude! * scale, phase: phase!, omega };
-  });
-}
-export const modes = modesFor(poolWidth, poolLength, depth, 1);
-export const longModes = modesFor(8.7, 15.12, 1.08, 0.72);
-export function modeAt(u: number, v: number, t: number, side: number) {
-  const water = new T.Vector3();
-  for (const mode of modes) {
-    const c = mode.amplitude * Math.cos(t * mode.omega + side * mode.phase);
-    const a = mode.x * u,
-      b = mode.z * v;
-    water.x += c * mode.x * Math.sin(a) * Math.cos(b);
-    water.z += c * mode.z * Math.cos(a) * Math.sin(b);
-    water.y += c * Math.cos(a) * Math.cos(b);
-  }
-  return water;
-}
+import { coping, depth, poolWidth, poolLength, bathX, bathZ, westBank, centreZ } from './wake.ts';
+
+const mapSize = 1024;
 
 // For the sunlight in these channels, only the west wall can intercept
 // a ray on its way to the bed. Unfold it outwards at the floor joint.
@@ -61,7 +18,10 @@ export function landing(x: number, z: number, side: number, h: number, dir: T.Ve
 // Position, normal and refraction all come from the same functions. Keep
 // water on an indexed grid with separate boundaries for the stone coping.
 export function poolMesh(mat: T.Material, x: number, z: number, width: number, length: number) {
-  const g = new T.PlaneGeometry(width, length, 128, 448).rotateX(-Math.PI / 2).translate(x, 0, z);
+  const moving = x === -bathX && z === bathZ;
+  const g = new T.PlaneGeometry(width, length, moving ? 240 : 1, moving ? 144 : 1)
+    .rotateX(-Math.PI / 2)
+    .translate(x, 0, z);
   const a = new Float32Array(g.attributes.position!.count * 4);
   for (let i = 0; i < a.length; i += 4) {
     a[i] = 0.024;
@@ -73,106 +33,130 @@ export function poolMesh(mat: T.Material, x: number, z: number, width: number, l
   return new T.Mesh(g, mat);
 }
 
-function waveShader(modes: typeof longModes, coordinates: string) {
-  return `
+export const waterOptics = `
 const float waterDepth=${depth};
-const float bathWidth=${poolWidth};
-const float bedWidth=${bedWidth};
 const float etaWater=${1 / waterIndex};
-// Exit times to the two banks ahead of the ray. Dividing by signed
-// components plus epsilon can reverse a nearly parallel ray. A negative
-// path length would amplify radiance exponentially instead of absorbing it.
+const vec3 absorption=vec3(.44,.19,.124);
 vec2 bankDistances(vec2 local,vec2 extent,vec2 dir){
   vec2 gaps=max(vec2(0.),extent-sign(dir)*local);
   vec2 times=gaps/max(abs(dir),vec2(1.e-8));
   return mix(vec2(1.e8),times,greaterThan(abs(dir),vec2(1.e-8)));
 }
-vec3 standing(vec2 uv,vec2 k,float coefficient){
-  vec2 c=cos(uv*k),s=sin(uv*k);
-  return vec3(k.x*s.x*c.y,c.x*c.y,k.y*c.x*s.y)*coefficient;
-}
-vec3 elevation(vec2 at){
-  ${coordinates}
-  vec3 water=vec3(0.);
-  ${modes.map(({ x, z, amplitude, omega, phase }) => `water+=standing(q,vec2(${x},${z}),${amplitude}*cos(seconds*${omega}+side*${phase}));`).join('\n  ')}
-  return water;
-}
-`;
-}
-export const longWaves = waveShader(
-  longModes,
-  `
-  vec2 halfBasin=vec2(4.35,7.56);
-  vec2 local=at-vec2(32.,-44.5);
-  vec2 q=local-sign(local)*vec2(6.6,18.)+halfBasin;
-  float side=sign(local.x)*(1.43+.4*sign(local.y));
-`,
-);
-export const waves =
-  waveShader(
-    modes,
-    `
-  vec2 q=at-vec2(sign(at.x)*(at.y<0.?2.96:4.75),sign(at.y)*8.5)+vec2(1.08,6.04);
-  float side=sign(at.x);
-`,
-  ) +
-  `
-vec2 atlasPoint(vec2 q,float side){
-  float low=side*2.96-1.08;
-  return vec2((side>0.?bedWidth:0.)+.04+waterDepth+(q.x-low),q.y+7.5+bedWidth)/(2.*bedWidth);
+float waterReflectance(float cosine){
+  float c=clamp(cosine,0.,1.);
+  float transmitted=sqrt(1.-etaWater*etaWater*(1.-c*c));
+  float rs=(etaWater*c-transmitted)/(etaWater*c+transmitted);
+  float rp=(c-etaWater*transmitted)/(c+etaWater*transmitted);
+  return .5*(rs*rs+rp*rp);
 }
 `;
 
-export const skin = `
-float filmThickness(vec2 r,vec2 ripple){
-  vec2 drift=r+vec2(.013,.027)*seconds;
-  return clamp(210.+430.*noise(drift*.81+ripple*.18)+127.*noise(drift*2.7),0.,560.);
+// One displacement field, including the derivatives used by Snell's law.
+// Use explicit bilinear interpolation even without OES_texture_float_linear.
+export const waves =
+  waterOptics +
+  `
+uniform highp sampler2D wake;
+uniform float waterLevel;
+uniform bool disturbed;
+vec3 elevation(vec2 at){
+  if(at.y>0.||at.x>0.)return vec3(0.);
+  if(!disturbed)return vec3(0.,waterLevel,0.);
+  vec2 uv=(at-vec2(${westBank},${bathZ - poolLength / 2}))/vec2(${poolWidth},${poolLength});
+  ivec2 last=textureSize(wake,0)-1;
+  vec2 p=clamp(uv,vec2(0.),vec2(1.))*vec2(last);
+  ivec2 a=min(ivec2(p),last-1);
+  vec2 f=p-vec2(a);
+  vec3 lo=mix(texelFetch(wake,a,0).rgb,texelFetch(wake,a+ivec2(1,0),0).rgb,f.x);
+  vec3 hi=mix(texelFetch(wake,a+ivec2(0,1),0).rgb,texelFetch(wake,a+ivec2(1,1),0).rgb,f.x);
+  return mix(lo,hi,f.y);
 }
 `;
-const vertex = `
-uniform float seconds;
-varying vec3 surfacePoint;
-${waves}
+
+export const bathPaths = `
+const float innerBank=${bathX - poolWidth / 2};
+const float outerBank=${bathX + poolWidth / 2};
+const float wallPlane=-6.94;
+const float rimHeight=${coping.top};
+float rimClearance(vec3 at,vec2 l){
+  float x=at.x+(rimHeight-at.y)*l.x;
+  return step(innerBank,abs(x))*step(abs(x),outerBank);
+}
+// In the footprint of the shaft the two inner edges are the only
+// obstructions. Follow the ray up to the coping, including the shadow
+// cast from the east bank onto the dry side of the walkway.
+float clearsBank(vec3 at,vec2 l){
+  if(at.y>=rimHeight)return 1.;
+  float edge=at.x<0.?-innerBank:innerBank-${coping.width};
+  if(at.x>=edge+.0001)return 1.;
+  return step(at.x+(rimHeight-at.y)*l.x,edge);
+}
+// Half of the floating point atlas for each receiver. Bed coordinates
+// span 2 m by 5 m, wall coordinates span 10 m by 16 m.
+vec2 bedUV(vec2 p){return (p+vec2(3.8,10.))/vec2(4.,5.);}
+vec2 wallUV(vec2 zy){return vec2(.5,0.)+(zy+vec2(12.5,0.))/vec2(20.,16.);}
+`;
+
+// In flight, transport eight bundles through the moving surface in both
+// directions. Each bundle integrates four solar samples for occlusion.
+// The samples in each group are neighbours in the solar quadrature tree
+// (13 has multiplicative inverse 5 modulo 32).
+const vertex =
+  waves +
+  bathPaths +
+  `
+uniform vec2 slopes[32];
+varying vec3 surfacePoint, normalAtWater;
+flat varying int groupId;
+flat varying float returning;
 void main(){
+  returning=float(gl_InstanceID>=8);
+  groupId=gl_InstanceID%8;
+  vec2 l=vec2(0.);
+  for(int j=0;j<4;j++)l+=.25*slopes[(5*(groupId*4+j))%32];
   vec2 entry=position.xz;
-  float side=sign(entry.x);
   vec3 wave=elevation(entry);
-  vec3 normal=normalize(vec3(wave.x,1.,wave.z));
-  vec3 dir=refract(normalize(vec3(-.62,-1.,0.)),normal,etaWater);
-  float low=side*2.96-1.08;
-  float bedT=-(waterDepth+wave.y)/dir.y;
-  float wallT=(low-entry.x)/dir.x;
-  vec2 hit=entry+dir.xz*bedT;
-  if(wallT>=0.&&wallT<bedT)hit=vec2(low-waterDepth-wave.y-dir.y*wallT,entry.y+dir.z*wallT);
+  normalAtWater=normalize(vec3(wave.x,1.,wave.z));
   surfacePoint=vec3(entry.x,wave.y,entry.y);
-  gl_Position=vec4(2.*atlasPoint(hit,side)-1.,0.,1.);
+  vec3 incident=normalize(vec3(-l.x,-1.,-l.y));
+  vec2 uv;
+  if(returning>.5){
+    vec3 outRay=reflect(incident,normalAtWater);
+    float t=(wallPlane-entry.x)/min(-.001,outRay.x);
+    uv=wallUV((surfacePoint+t*outRay).zy);
+  }else{
+    vec3 dir=refract(incident,normalAtWater,etaWater);
+    float bedT=-(waterDepth+wave.y)/dir.y;
+    uv=bedUV(entry+dir.xz*bedT);
+  }
+  gl_Position=vec4(uv*2.-1.,0.,1.);
 }`;
 
-const fragment =
-  glass +
-  skin +
-  `
-varying vec3 surfacePoint;
+const fragment = `
+varying vec3 surfacePoint, normalAtWater;
+flat varying int groupId;
+flat varying float returning;
 void main(){
+  if((gl_FragCoord.x>=${mapSize / 2}.0)!=(returning>.5))discard;
   vec3 a=dFdx(surfacePoint), b=dFdy(surfacePoint);
-  vec3 patchNormal=cross(b,a);
-  if(patchNormal.y<0.)patchNormal=-patchNormal;
-  float area=length(patchNormal);
-  vec3 normal=patchNormal/max(.000000001,area);
-  float flux=irradiance(surfacePoint,normal,1.);
-  // On the sunward side the raised coping casts a narrow penumbra
-  // across the water. Resolve the 0.53 degree solar width at the lip.
-  float gap=sign(surfacePoint.x)*2.96+1.08-surfacePoint.x;
-  float height=.15-surfacePoint.y;
-  float halfShadow=.00641*height;
-  flux*=smoothstep(-halfShadow,halfShadow,gap-.62*height);
-  // Surface area per square metre of bed. Both triangle orientations
-  // contribute, so multiple folds add rather than erasing each other.
-  float gain=area*${(mapSize / (2 * bedWidth)) ** 2};
-  float cosine=clamp(dot(normal,toSun),0.,1.);
-  float thickness=filmThickness(surfacePoint.xz,normal.xz);
-  vec3 transmission=1.-coating(cosine,thickness);
-  gl_FragColor=vec4(min(28.,gain)*flux*transmission,1.);
+  // Ratio of incident surface area to receiver area. Overlapping folds
+  // add radiance on both sides of a focus.
+  float gain=length(cross(a,b))*${mapSize * mapSize}.0/(returning>.5?320.:20.);
+  vec3 normal=normalize(normalAtWater);
+  float flux=0.;
+  for(int j=0;j<4;j++){
+    int i=(5*(groupId*4+j))%32;
+    vec2 l=slopes[i];
+    vec2 q=surfacePoint.xz-focus-surfacePoint.y*l+15.*(l-slope);
+    float coverage=aperture(q,l,.002)*rimClearance(surfacePoint,l);
+    if(coverage<=0.)continue;
+    float c=max(0.,dot(normal,normalize(vec3(l.x,1.,l.y))));
+    float f=waterReflectance(c);
+    flux+=c*coverage*visible(surfacePoint,i,1.)*mix(1.-f,f,returning);
+  }
+  float range=(waterDepth+surfacePoint.y)/max(.01,-refract(-toSun,normal,etaWater).y);
+  vec3 transmittance=returning>.5?vec3(1.):exp(-absorption*range);
+  gl_FragColor=vec4(transmittance*min(96.,gain)*flux/32.,1.);
 }`;
 
 export function causticMap(uniforms: Record<string, T.IUniform>, optics: string) {
@@ -197,14 +181,13 @@ export function causticMap(uniforms: Record<string, T.IUniform>, optics: string)
     blendSrc: T.OneFactor,
     blendDst: T.OneFactor,
   });
-  // Restrict the incident mesh to the part reached by the travelling iris.
-  for (const side of [-1, 1]) {
-    const geometry = new T.PlaneGeometry(1.36, 4.96, 184, 640).rotateX(-Math.PI / 2);
-    geometry.translate(side * 2.56, 0, centreZ);
-    const patch = new T.Mesh(geometry, material);
-    patch.frustumCulled = false;
-    scene.add(patch);
-  }
+  // Only a strip of the west pool is ever both disturbed and reached
+  // by daylight. The east pool is always traced backwards analytically.
+  const patch = new T.PlaneGeometry(1.12, 4.8, 126, 112).rotateX(-Math.PI / 2);
+  patch.translate(-bathX + poolWidth / 2 - 0.56, 0, centreZ);
+  const mesh = new T.InstancedMesh(patch, material, 16);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
   return {
     texture: target.texture,
     draw(renderer: T.WebGLRenderer) {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import { low, high, observer } from '../src/grating.ts';
-import { loadStep, panelX, sheetSpacing, retardance, intervals, spacing } from '../src/polariscope.ts';
+import { film, loadStep, panelX, sheetSpacing, retardance, intervals, spacing } from '../src/polariscope.ts';
 import { mirrorCamera } from '../src/mirror.ts';
 import { bend, foldNormal, facePoint } from '../src/crossing.ts';
 import { build, obstacles } from '../src/hall.ts';
@@ -24,11 +24,18 @@ test('colour of a retarder between crossed sheets matches direct spectral integr
   assert.equal(table[0], 0);
   assert.ok(new T.Vector3().fromArray(table, intervals * 4).distanceTo(new T.Vector3(0.5, 0.5, 0.5)) < 0.06);
 });
+test('the analyzer film suppresses green reflection at normal incidence', () => {
+  const design = 4 * film.index * film.thickness;
+  assert.equal(design, 552);
+  const r = (film.index ** 2 - film.glass) / (film.index ** 2 + film.glass);
+  assert.ok(r ** 2 < 0.014);
+  assert.ok(r ** 2 < 0.34 * ((1 - film.glass) / (1 + film.glass)) ** 2);
+});
 test('spectral sum of multiple film reflections matches direct Airy reflectance', () => {
   const table = retardance();
   for (const c of [0, 0.025, 0.5, 0.75, 1]) {
-    const n = 1.46,
-      w = 1.333,
+    const n = film.index,
+      w = film.glass,
       g = Math.sqrt(w * w - 1 + c * c),
       f = Math.sqrt(n * n - 1 + c * c);
     for (const [a, b] of [

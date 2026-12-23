@@ -6,22 +6,25 @@ import {
   poolWidth,
   poolLength,
   modes,
-  modeAt,
-  landing,
+  wavemaker,
+  paddle,
   bathX,
   bathZ,
   centreZ,
-  bedWidth,
-} from '../src/basin.ts';
+} from '../src/wake.ts';
+import { landing } from '../src/basin.ts';
 import { tilt } from '../src/sun.ts';
 import { waterIndex } from '../src/jet.ts';
 
 test('standing waves meet the stone walls at zero normal slope', () => {
-  for (const t of [0, 0.5, 1.9, 3.8, 11])
-    for (let i = 0; i < 100; i++) {
-      for (const u of [0, poolWidth]) assert.ok(Math.abs(modeAt(u, (poolLength * i) / 100, t, 1).x) < 1e-10);
-      for (const v of [0, poolLength]) assert.ok(Math.abs(modeAt((poolWidth * i) / 100, v, t, -1).z) < 1e-10);
+  const w = wavemaker();
+  for (const t of [0, 0.5, 1.9, 3.8, 11]) {
+    w.step(t, t < 1);
+    for (let i = 0; i < 10; i++) {
+      for (const u of [0, poolWidth]) assert.ok(Math.abs(w.sample(u, (poolLength * i) / 10).x) < 1e-10);
+      for (const v of [0, poolLength]) assert.ok(Math.abs(w.sample((poolWidth * i) / 10, v).z) < 1e-10);
     }
+  }
   for (const { x, z, omega } of modes) {
     const k = Math.hypot(x, z);
     assert.ok(Math.abs(omega ** 2 - (9.81 * k + 7.2e-5 * k ** 3) * Math.tanh(k * depth)) < 1e-9);
@@ -30,13 +33,15 @@ test('standing waves meet the stone walls at zero normal slope', () => {
 
 test('the perturbed normal is the gradient of the same free surface', () => {
   const delta = 1e-6;
+  const w = wavemaker();
+  w.step(0.5, true);
   for (let i = 0; i < 100; i++) {
     const u = i * 0.02,
-      v = i * 0.108,
-      t = i * 0.041;
-    const wave = modeAt(u, v, t, 1);
-    const x = (modeAt(u + delta, v, t, 1).y - modeAt(u - delta, v, t, 1).y) / (2 * delta);
-    const z = (modeAt(u, v + delta, t, 1).y - modeAt(u, v - delta, t, 1).y) / (2 * delta);
+      v = i * 0.108;
+    w.step(0.04, false);
+    const wave = w.sample(u, v);
+    const x = (w.sample(u + delta, v).y - w.sample(u - delta, v).y) / (2 * delta);
+    const z = (w.sample(u, v + delta).y - w.sample(u, v - delta).y) / (2 * delta);
     assert.ok(Math.abs(wave.x + x) < 1e-7);
     assert.ok(Math.abs(wave.z + z) < 1e-7);
   }
@@ -54,37 +59,98 @@ test('a flat surface obeys Snell and maps a wall hit continuously to the bed', (
   assert.ok(Math.abs(landing(low + 1, 0, 1, 0, dir).x - low - 1 + reach) < 1e-6);
 });
 
-test('both refracted footprints stay within their respective atlas halves and produce folds', () => {
+test('the untouched surface is exactly flat, and both strokes conserve displaced volume', () => {
+  const w = wavemaker();
+  w.step(300, false);
+  assert.equal(w.active, false);
+  assert.equal(w.sample(0.7, 1).length(), 0);
+  for (const down of [true, false]) {
+    for (let i = 0; i < 8; i++) {
+      const displacement = w.step(0.1, down);
+      w.update();
+      const { width, height, data } = w.texture.image;
+      let volume = 0;
+      for (let z = 0; z < height; z++)
+        for (let x = 0; x < width; x++) {
+          const wx = x === 0 || x === width - 1 ? 0.5 : 1;
+          const wz = z === 0 || z === height - 1 ? 0.5 : 1;
+          const i = 4 * (z * width + x);
+          volume += wx * wz * data[i + 1];
+          if (z % 36 === 0 && x % 60 === 0) {
+            const exact = w.sample((x * poolWidth) / (width - 1), (z * poolLength) / (height - 1));
+            assert.ok(exact.distanceTo(new T.Vector3().fromArray(data, i)) < 2e-7);
+          }
+        }
+      volume *= (poolWidth * poolLength) / ((width - 1) * (height - 1));
+      assert.ok(Math.abs(displacement * paddle.width * paddle.length - volume) < 1e-8);
+    }
+    assert.equal(w.mean, down ? modes[0].coupling * paddle.stroke : 0);
+  }
+  w.step(44, false);
+  assert.equal(w.active, false);
+  assert.equal(w.sample(1.7, 6).length(), 0);
+});
+
+test('the impulse gives the same surface at several display cadences', () => {
+  const run = (hz) => {
+    const w = wavemaker();
+    for (let i = 0; i < hz * 3; i++) w.step(1 / hz, i < hz);
+    return w.sample(1.78, centreZ - bathZ + poolLength / 2);
+  };
+  assert.ok(run(30).length() > 0.0001);
+  for (const hz of [15, 48, 60, 90, 120, 144]) assert.ok(run(hz).distanceTo(run(30)) < 1e-10);
+});
+
+test('a pulse crosses the wetted strip and folds the reflected ray map on the west wall', () => {
+  const w = wavemaker();
   const incoming = new T.Vector3(-tilt, -1, 0).normalize();
   let folded = 0,
-    wall = 0;
-  for (const side of [-1, 1]) {
-    const low = side * bathX - poolWidth / 2;
-    function trace(x, z, t) {
-      const wave = modeAt(x - low, z - bathZ + poolLength / 2, t, side);
-      const n = new T.Vector3(wave.x, 1, wave.z).normalize();
-      const eta = 1 / waterIndex,
-        cos = n.dot(incoming);
-      const direction = incoming
+    transmitted = 0,
+    atRest = 0,
+    brightest = 1;
+  for (let i = 0; i <= 40; i++) {
+    if (i > 0) w.step(0.2, i <= 5);
+    w.update();
+    const { width, height, data } = w.texture.image;
+    const dx = poolWidth / (width - 1),
+      dz = poolLength / (height - 1);
+    const trace = (u, v) => {
+      const k = (v * width + u) * 4;
+      const x = u * dx - bathX - poolWidth / 2,
+        z = v * dz + bathZ - poolLength / 2;
+      const n = new T.Vector3(data[k], 1, data[k + 2]).normalize();
+      const up = incoming.clone().reflect(n);
+      const t = (-6.94 - x) / up.x;
+      const wall = new T.Vector2(z + up.z * t, data[k + 1] + up.y * t);
+      const c = n.dot(incoming),
+        eta = 1 / waterIndex;
+      const down = incoming
         .clone()
         .multiplyScalar(eta)
-        .addScaledVector(n, -eta * cos - Math.sqrt(1 - eta * eta * (1 - cos * cos)));
-      assert.ok(direction.x < 0);
-      const point = landing(x, z, side, wave.y, direction);
-      assert.ok(point.x >= low - depth - 0.03 && point.x <= low + poolWidth);
-      assert.ok(Math.abs(point.y - centreZ) < bedWidth);
-      if (point.x < low) wall++;
-      return point;
-    }
-    for (let i = 0; i < 16000; i++) {
-      const x = low + (side < 0 ? 0.85 : 0.06) + 0.005 * (i % 95);
-      const z = centreZ + 1.93 * Math.sin(i * 0.1555);
-      const t = i * 0.0036;
-      const p = trace(x, z, t);
-      const tangent = trace(x + 0.001, z, t).sub(p);
-      if (tangent.cross(trace(x, z + 0.001, t).sub(p)) < 0) folded++;
-    }
+        .addScaledVector(n, -eta * c - Math.sqrt(1 - eta * eta * (1 - c * c)));
+      const bed = landing(x, z, -1, data[k + 1], down);
+      assert.ok(bed.x >= -3.8 && bed.x < -1.8);
+      assert.ok(Math.abs(bed.y - centreZ) < 2.5);
+      return { wall, bed };
+    };
+    for (let u = 145; u < 226; u += 2)
+      for (let v = 76; v <= 92; v += 2) {
+        const o = trace(u, v),
+          a = trace(u + 1, v),
+          b = trace(u, v + 1);
+        const det = b.wall.sub(o.wall).cross(a.wall.sub(o.wall)) / (dx * dz);
+        if (det < 0 && o.wall.y > 1 && o.wall.y < 13) folded++;
+        const gain = (dx * dz) / a.bed.sub(o.bed).cross(b.bed.sub(o.bed));
+        brightest = Math.max(brightest, gain);
+        transmitted++;
+        if (i === 0) {
+          assert.ok(Math.abs(gain - 1) < 1e-8);
+          assert.ok(Math.abs(det - 1 / tilt) < 1e-8);
+          atRest++;
+        }
+      }
   }
-  assert.ok(wall > 100);
-  assert.ok(folded > 20, 'the ray map should turn over at the caustic');
+  assert.ok(atRest > 100 && transmitted > 10000);
+  assert.ok(folded > 20);
+  assert.ok(brightest > 1.3);
 });

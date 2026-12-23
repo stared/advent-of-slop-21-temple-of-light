@@ -1,11 +1,14 @@
+import { well } from './oculus.ts';
+import { columnStep } from './air.ts';
+import { pivot } from './eclipse.ts';
 import { theatre } from './lanterns.ts';
 import { glass } from './polariscope.ts';
-import { waves, skin } from './basin.ts';
+import { waves, bathPaths } from './basin.ts';
 import { finishes } from './finishes.ts';
 import { instrument } from './heliograph.ts';
-export function vertexWithWater(water = '') {
+function vertexWithWater(water = '') {
   return `
-${water ? 'uniform float seconds;' + water : ''}
+${water}
 attribute vec4 finish;
 // At grazing angles a wave triangle may cover only one MSAA sample.
 // Interpolating at the pixel centre can put the ray outside the pool.
@@ -31,12 +34,18 @@ varying vec4 surface;
 uniform mat4 projectionMatrix;
 uniform sampler2D grain, reflectedFloor, reflectedWall;
 
-uniform float opening, alignment, gate;
+uniform float opening, alignment, gate, edgeZ;
+uniform vec3 floorBounce;
+const float wellRadius=${well.radius};
+const float leafTop=${well.lip};
+const float leafBottom=${well.lip + well.thickness};
 uniform vec2 bays;
 uniform int pass;
 uniform vec3 eye;
 const vec2 slope=vec2(.62,0.);
 const vec3 sun=vec3(1.,.695,.366);
+// Direct normal irradiance divided by pi in scene radiance units.
+const float directSun=12.;
 const vec3 sky=vec3(.18,.63,1.);
 
 float noise(vec2 q){return texture2D(grain,q/512.).r-.5;}
@@ -46,14 +55,10 @@ const vec2 slitRadius=vec2(.72,.15);
 uniform highp sampler2DShadow solarDepth;
 uniform vec2 slopes[32];
 uniform highp sampler3D cloud;
+uniform highp sampler3D columns;
 uniform float cloudBlend;
 uniform float seconds;
 
-float aperture(vec2 q,float blur){
-  if(opening==0.)return 0.;
-  float r=length(q-vec2(2.07*(1.-alignment),0.));
-  return 1.-smoothstep(-blur,blur,r-opening*mix(.81,2.77,alignment));
-}
 float slit(vec3 x){
   vec2 a=abs(x.xz-x.y*slope-slitFoot)-slitRadius;
   float b=.001+.006*max(0.,3.6-x.y);
@@ -67,10 +72,27 @@ float visible(vec3 x,int i,float s){
   return texture(solarDepth,vec3((uv+tile)/8.,.5-.46*s*(x.y-.9)-.00166));
 }
 ${instrument}
-float mirror(vec2 q){
-  float angle=atan(q.y,q.x);
-  float joint=length(q)*abs(cos(3.*angle))*.333333;
-  return step(length(q),1.2)*step(.006,joint)*.84;
+// q is the intersection at the fixed circular stop. The translating
+// leaf is just below it. An oblique ray must clear both corners.
+float aperture(vec2 q,vec2 slant,float blur){
+  if(opening==0.)return 0.;
+  float edge=q.y-min(slant.y*leafTop,slant.y*leafBottom)-edgeZ;
+  float circle=length(q)-wellRadius;
+  if(eclipse.x>0.)circle=max(circle,stopCoordinate(q)-wellRadius*(1.-eclipse.x));
+  return 1.-smoothstep(-blur,blur,max(circle,edge));
+}
+${waves}
+${bathPaths}
+float mirror(vec2 q,vec2 slant){
+  if(abs(q.x)>=innerBank && abs(q.x)<outerBank){
+    // Specular return from an unbroken air/water interface. The west
+    // caustic has its own forward transport while the water moves.
+    if(disturbed && q.x<0.)return 0.;
+    vec3 surfacePoint=vec3(q.x,0.,q.y+focus.y);
+    return rimClearance(surfacePoint,slant)*rimClearance(surfacePoint,-slant)
+      *waterReflectance(inversesqrt(1.+dot(slant,slant)));
+  }
+  return step(length(q),1.2)*.84;
 }
 // Integrate the visible fraction of the Sun. Follow each sample back to
 // the correct aperture, unfolding its path across the horizontal mirror.
@@ -93,17 +115,18 @@ float irradiance(vec3 x,vec3 normal,float s){
     if(abs(q.x)>.8||abs(q.y)>.2)return 0.;
   }else{
     if(opening==0.||abs(q.y)>2.94||abs(q.x)>3.2)return 0.;
-    if(s<0.&&(length(q)>1.35||behindScreen(x,slope)))return 0.;
+    if(s<0.&&behindScreen(x,slope))return 0.;
   }
   float result=0.;
   for(int i=0;i<32;i++){
     vec2 l=slopes[i];
     vec2 foot=x.xz-s*x.y*l-center;
     vec2 top=foot+(l-slope)*(passage?3.6:15.);
-    float a=passage?float(all(lessThan(abs(top),slitRadius))):aperture(top,.001);
+    float a=passage?float(all(lessThan(abs(top),slitRadius))):aperture(top,l,.001);
     if(a<=0.)continue;
     a*=visible(x,i,s);
-    if(s<0.)a*=mirror(foot)*visible(vec3(foot.x,0.,foot.y+focus.y),i,1.);
+    if(s<0.)a*=mirror(foot,l)*visible(vec3(foot.x,0.,foot.y+focus.y),i,1.);
+    else if(!passage)a*=clearsBank(x,l);
     result+=a*max(0.,dot(normal,normalize(vec3(l.x,s,l.y))));
   }
   return result/32.;
@@ -111,14 +134,14 @@ float irradiance(vec3 x,vec3 normal,float s){
 float shaft(vec3 x,float s,int i){
   if(eclipse.x>.999) return projection(x,s,0.)+(s>0.?perforations(x,0.):0.);
   vec2 q=x.xz-focus-x.y*s*slopes[i];
-  float a=aperture(q+15.*(slopes[i]-slope),.003);
+  float a=aperture(q+15.*(slopes[i]-slope),slopes[i],.003);
   if(a<.001)return 0.;
   if(s<0.){
-    a*=mirror(q);
+    a*=mirror(q,slopes[i]);
     if(a<.001||behindScreen(x,slopes[i]))return 0.;
     a*=visible(x,i,s);
     x=vec3(q.x,0.,q.y+focus.y);
-  }
+  }else a*=clearsBank(x,slopes[i]);
   return a*visible(x,i,1.);
 }
 float fog(vec3 x){
@@ -126,6 +149,21 @@ float fog(vec3 x){
   if(abs(x.z)>=19.)return 0.;
   vec2 states=texture(cloud,uv).rg;
   return mix(states.x,states.y,cloudBlend);
+}
+// Extinction is per metre along the ray. Both volumes use the same
+// time interpolation. The haze integral is normalized to two hall heights.
+const float dry=.006, mist=.056;
+float sunlightAt(vec3 x,float s){
+  if(x.z>19.)return exp(-.01765*(3.6-x.y));
+  vec3 size=vec3(textureSize(columns,0));
+  vec2 foot=x.xz-focus-s*x.y*slope;
+  vec3 uv=vec3(.5,x.y/15.,.5);
+  uv.xz+=foot/(${columnStep}*size.xz);
+  uv.y=(uv.y*(size.y-1.)+.5)/size.y;
+  vec4 depths=texture(columns,uv);
+  vec2 pair=s>0.?depths.rg:depths.ba;
+  float liquid=30.*mix(pair.x,pair.y,cloudBlend);
+  return exp(-length(vec2(1.,slope.x))*(dry*max(0.,15.-s*x.y)+mist*liquid));
 }
 // Chord length inside the sheared rectangular shaft.
 float slitHaze(vec3 o,vec3 d,float distanceToSurface){
@@ -154,33 +192,45 @@ const rays =
 // (sheared) cylinder. The camera may also be inside it.
 float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
   vec2 o=ro.xz-focus-s*ro.y*slope, d=rd.xz-s*rd.y*slope;
-  o.x-=2.07*(1.-alignment);
-  float r=opening*mix(.81,2.77,alignment)+(s>0.?.101:.18);
+  float r=wellRadius*min(1.,(1.-eclipse.x)/cos(pitchAngle*.5))+(s>0.?.101:.18);
   if(eclipse.z>0.)r=s>0.?2.73:2.08;
-  else if(s<0. && alignment>.999)r=min(r,1.34);
+
   float a=max(dot(d,d),.000001), t=-dot(o,d)/a;
   vec2 closest=o+t*d;
   float disc=r*r-dot(closest,closest);
   if(disc<0.)return 0.;
   float span=sqrt(disc/a),lo=max(0.,t-span),hi=min(len,t+span);
+  if(eclipse.z==0.){
+    // Clip the march to the uncovered segment, allowing for the solar limb.
+    float limit=edgeZ+(s>0.?.085:.165);
+    if(abs(d.y)<.000001 && o.y>limit)return 0.;
+    if(d.y>.000001)hi=min(hi,(limit-o.y)/d.y);
+    if(d.y<-.000001)lo=max(lo,(limit-o.y)/d.y);
+  }
   if(lo>=hi)return 0.;
   float stepSize=(hi-lo)/32.,sum=0.;
-  float tau=lo*.021;
+  float before=0.;
+  for(int i=0;i<8;i++)before+=fog(ro+rd*((float(i)+jitter)*lo/8.));
+  float tau=lo*(dry+mist*before/8.);
   for(int i=0;i<32;i++){
     vec3 pos=ro+rd*(lo+(float(i)+jitter)*stepSize);
     float water=fog(pos);
     float variation=noise(pos.xy*1.14+vec2(.51*pos.z,-seconds*.21+.78*pos.z));
-    float extinction=.012+.032*water*(1.+variation*.91);
-    float path=(15.-s*pos.y)*1.1766;
+    // Droplets supply most of the scattering. The remaining extinction
+    // includes absorption; neither the air nor the mirror emits light.
+    float droplets=mist*water*(1.+variation*.65);
+    float extinction=dry+droplets;
+    float albedo=(.0015+droplets)/extinction;
     float opticalDepth=extinction*stepSize;
-    sum+=shaft(pos,s,(i*7+int(jitter*32.))%32)*exp(-tau-.021*path)*(1.-exp(-opticalDepth));
+    sum+=albedo*shaft(pos,s,(i*7+int(jitter*32.))%32)*sunlightAt(pos,s)*exp(-tau)*(1.-exp(-opticalDepth));
     tau+=opticalDepth;
   }
   // Mixture of isotropic and forward Henyey-Greenstein scattering.
   float cosine=dot(rd,normalize(vec3(.62,s,0.)));
   float g=.72;
   float phase=(1.-g*g)/pow(1.+g*g-2.*g*cosine,1.5);
-  return sum*3.3*(.91+.09*phase);
+  // Both phases integrate to 4*pi over the sphere.
+  return sum*(.25*directSun)*(.48+.52*phase);
 }
 float bathCentre(vec2 r){
   return r.y<0.?2.96:4.75;
@@ -200,11 +250,11 @@ vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
       steam+=water*exp(-1.4*x.y-1.6*distanceToBath)*max(0.,.78+billow*2.);
     }
   }
-  float haze=exp(-dist*(.012+liquid*.0020));
+  float haze=exp(-dist*(dry+liquid*(mist/16.)));
   color=mix(vec3(.019,.043,.058)*(.18+.82*opened),color,haze);
-  float clear=exp(-steam*dist*.020);
+  float clear=exp(-steam*dist*.004);
   color=mix(vec3(.09,.112,.12)*(.1+.9*opened),color,clear);
-  if(opening>.001||eclipse.z>0.)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
+  if(opening>0.||eclipse.z>0.)color+=sun*(scatter(ro,-v,dist,1.,jitter)+scatter(ro,-v,dist,-1.,jitter));
   color+=sun*slitHaze(ro,-v,dist);
   return vec4(color,clear*haze);
 }
@@ -218,7 +268,7 @@ export const entranceAir =
 void main(){
   vec3 ro=cameraPosition;
   if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
-  gl_FragColor=atmosphere(ro,normalize(ro-p),length(ro-p),opening*opening*mix(.38,1.,alignment));
+  gl_FragColor=atmosphere(ro,normalize(ro-p),length(ro-p),opening);
 }`;
 
 export const fragmentShader =
@@ -232,22 +282,50 @@ vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
   float highlight=pow(max(0.,dot(nn,normalize(dir+view))),40.);
   return (max(0.,dot(dir,nn))+.03+highlight*.5)*vec3(size/(size+d2));
 }
+// Approximate the three extended sources by discs of equal area at
+// their illuminated centroids. Both projected cosines must be positive.
+// radius2 = illuminated area / pi. Avoid a point singularity close up.
+float exchange(vec3 at,vec3 outward,vec3 normal,float radius2){
+  vec3 d=at-p;
+  float r2=max(.00001,dot(d,d));
+  float facing=max(0.,dot(normal,d))*max(0.,dot(-d,outward))/r2;
+  return facing*radius2/(radius2+r2)*exp(-.015*sqrt(r2));
+}
 ${theatre}
 ${glass}
-// Through a bevelled light well. A grazing view sees the reveal.
-vec3 well(vec2 q,vec3 dir,bool roundWell){
-  float depth=roundWell?.72:.25;
-  vec2 top=q+depth*(dir.xz/max(.001,dir.y)-slope);
+// The narrow slit above the approach is a separate, fixed light well.
+vec3 slitView(vec2 q,vec3 dir){
+  vec2 top=q+.25*(dir.xz/max(.001,dir.y)-slope);
   vec2 edge=abs(top)-slitRadius;
-  float hit=roundWell?length(top)-3.10:max(edge.x,edge.y);
+  float hit=max(edge.x,edge.y);
   vec3 lining=vec3(.91,.70,.46)*(.54+.94*exp(-abs(hit)*3.));
   vec3 daylight=vec3(2.85,2.7,2.35)*(.85+.4*dir.y);
   daylight+=sun*75.*solarRadiance(dir,.08);
   return mix(daylight,lining,smoothstep(-.005,.005,hit));
 }
-${waves}
-${skin}
 uniform sampler2D bed;
+// For a flat interface, follow the emergent view to the stone, then
+// trace each solar ray from that point back out through the shutter.
+// The projected density changes on a vertical receiver.
+vec3 stillLight(vec3 hit,bool floorHit,float level){
+  if(abs(hit.z-focus.y)>2.98 || abs(hit.x)>3.30)return vec3(0.);
+  vec3 energy=vec3(0.);
+  for(int i=0;i<32;i++){
+    vec2 l=slopes[i];
+    vec3 incoming=normalize(vec3(l.x,1.,l.y));
+    vec3 up=-refract(-incoming,vec3(0.,1.,0.),etaWater);
+    float dist=(level-hit.y)/up.y;
+    vec3 at=hit+up*dist;
+    if(abs(at.x)<innerBank||abs(at.x)>outerBank||rimClearance(at,l)<.5)continue;
+    vec2 top=at.xz-focus-level*l+15.*(l-slope);
+    float visibleSun=aperture(top,l,.0015);
+    if(visibleSun<=0.)continue;
+    float density=floorHit?1.:up.x/up.y;
+    float flux=density*incoming.y*(1.-waterReflectance(incoming.y));
+    energy+=visibleSun*visible(at,i,1.)*flux*exp(-absorption*dist);
+  }
+  return energy/32.;
+}
 vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   vec3 ray=refract(-v,normal,etaWater);
   vec2 center=vec2(sign(r.x)*bathCentre(r),sign(r.y)*8.5);
@@ -256,11 +334,8 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   float toFloor=-(waterDepth+wave)/ray.y;
   float dist=min(toFloor,min(range.x,range.y));
   vec3 hit=vec3(r.x,wave,r.y)+ray*dist;
-  vec2 q=hit.xz;
-  // Lay out the vertical west bank along the same atlas as the bed.
   bool floorHit=toFloor<=dist;
   bool west=ray.x<0.&&range.x<=dist;
-  if(west)q.x-=waterDepth+hit.y;
   vec2 uv=floorHit?hit.xz:vec2(range.x<range.y?hit.z:hit.x,hit.y);
   vec2 edges=min(fract(uv*2.),1.-fract(uv*2.))*.5;
   float joint=smoothstep(.001,.0035+length(fwidth(uv))*.56,min(edges.x,edges.y));
@@ -268,15 +343,25 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   vec3 rock=vec3(.143,.228,.226)*(.48+.52*joint)*(1.+pores);
   vec3 light=indirect*(floorHit?.75:.43);
   if(r.y<0.&&(opening>0.||eclipse.z>0.)&&(floorHit||west)){
-    vec2 sampleAt=atlasPoint(q,sign(r.x));
-    if(abs(sampleAt.y-.5)<.49){
-      float lod=clamp(log2(1.+length(fwidth(q))*96.),.34,2.1);
-      vec3 brighter=textureLod(bed,sampleAt,lod).rgb;
-      light+=sun*5.25*brighter;
-    }
+    vec3 flux=vec3(0.);
+    if(eclipse.z>0.){
+      // Each bore lights only its own tiny patch on the pool.
+      vec3 up=-refract(-toSun,vec3(0.,1.,0.),etaWater);
+      float t=-hit.y/up.y;
+      vec3 a=hit+t*up;
+      if(abs(a.x)>=innerBank&&abs(a.x)<=outerBank)
+        flux=irradiance(a,vec3(0.,1.,0.),1.)*exp(-absorption*t)*rimClearance(a,slope)
+          *(floorHit?1.:up.x/up.y)*(1.-waterReflectance(toSun.y));
+    }else if(disturbed&&r.x<0.){
+      vec2 at=bedUV(hit.xz);
+      if(floorHit&&at.x>.005&&at.x<.49&&at.y>.01&&at.y<.99)
+        flux=textureLod(bed,at,clamp(log2(1.+length(fwidth(hit.xz))*104.),.3,2.4)).rgb;
+    }else flux=stillLight(hit,floorHit,wave);
+    light+=sun*directSun*sunlightAt(vec3(r.x,wave,r.y),1.)*flux;
   }
-  vec3 attenuation=exp(-vec3(.44,.19,.124)*dist);
-  return rock*light*attenuation+(1.-attenuation)*vec3(.042,.083,.086)*indirect;
+  vec3 attenuation=exp(-absorption*dist);
+  // Radiance divided by index squared is conserved along the exit ray.
+  return etaWater*etaWater*(rock*light*attenuation+(1.-attenuation)*vec3(.042,.083,.086)*indirect);
 }
 
 // Follow the specular ray to the ceiling or a wall. Project that point
@@ -292,11 +377,6 @@ vec3 waterImage(vec3 x,vec3 ray,vec2 screen){
   vec2 edge=min(uv,1.-uv);
   float support=smoothstep(0.,.065,min(edge.x,edge.y))*smoothstep(.0,.06,ray.y);
   vec3 distant=textureLod(reflectedFloor,mix(screen,uv,support),.62).rgb;
-  if(abs(hit.y-15.)<.003 && opening>0.){
-    vec2 q=hit.xz-focus-15.*slope;
-    float visible=aperture(q,.048);
-    if(visible>0.)distant=mix(distant,well(q,ray,true)*exp(-.022*lengthToRoom),visible*.87);
-  }
   return distant;
 }
 void main(){
@@ -316,6 +396,11 @@ void main(){
   if(abs(nn.x)>.6)uv=p.zy;
   else if(abs(nn.z)>.6)uv=p.xy;
   if(kind==9||kind==10)uv=materialPoint.zy;
+  if(kind==16||kind==1){
+    uv=materialPoint.xz;
+    if(abs(nn.x)>.6)uv=materialPoint.zy;
+    if(abs(nn.z)>.6)uv=materialPoint.xy;
+  }
   vec2 tile=vec2(2.,1.25);
   if(kind==3)tile=vec2(1.5);
   vec3 base=surface.rgb;
@@ -334,11 +419,11 @@ void main(){
       finish.colour*=max(.05,1.+grit*.73+streak)*(1.-.77*holes);
       finish.height+=.001*streak-.004*holes;
     }
-  }else if(kind==1)finish=bronze(uv);
+  }else if(kind==1||kind==16)finish=bronze(uv);
   base*=finish.colour;
   nn=relief(p,nn,finish.height);
   float floorR=length(p.xz-focus);
-  float opened=opening*opening*mix(.38,1.,alignment);
+  float opened=opening;
   float lunar=eclipse.w;
   float through=opened+.084*lunar+.016*eclipse.z;
   float occ=(.42+.58*smoothstep(0.,1.5,min(15.-abs(p.x),19.-abs(p.z))));
@@ -347,12 +432,26 @@ void main(){
     occ*=.16+.84*smoothstep(.86,2.25,max(abs(abs(p.x)-10.7),dz));
     occ*=.35+.65*smoothstep(.06,.48,length(p.xz-eye.xz));
   }else occ*=.38+.62*smoothstep(0.,.86,p.y);
-  // Small lift for dark adaptation, strongest before the main iris opens.
+  // Cool diffuse skylight from the entry and ventilation slots.
   vec3 light=sky*(.04+.027*opened)*(.75+.25*nn.y);
   // Approximate diffuse return from the sunlit floor and fluted wall.
-  light+=sun*opened*(lamp(vec3(2.07*(1.-alignment),.3,-7.5),nn,v,9.)*2.1
-                  +lamp(vec3(-6.48,11.,-7.5),nn,v,5.)*alignment*1.25);
-  light+=sky*opened*lamp(vec3(9.3+2.07*(1.-alignment),15.,-7.5),nn,v,9.)*1.5;
+  vec3 overhead=vec3(9.3,15.,focus.y+floorBounce.x);
+  vec3 face=vec3(panelNormal(),0.);
+  vec3 fromMirror=vec3(toSun.x,-toSun.y,0.);
+  float incidence=dot(face,fromMirror);
+  if(incidence<0.)face=-face;
+  vec3 highStone=vec3(${pivot.x},${pivot.y},focus.y+floorBounce.y)+.11*face;
+  float area2=wellRadius*wellRadius;
+  vec3 paving=vec3(0.,0.,focus.y+floorBounce.x);
+  float floorLight=directSun*.135*toSun.y*sunlightAt(paving,1.);
+  // The receiving area grows as its projected irradiance falls. The
+  // edge-on area is limited by the actual width of the stone.
+  float panelArea=alignment*1.44*toSun.y/max(.12,abs(incidence));
+  float panelLight=directSun*.41*abs(incidence)*.84*sunlightAt(highStone,-1.);
+  vec3 bounce=sun*floorLight*exchange(paving,vec3(0.,1.,0.),nn,area2*floorBounce.z);
+  bounce+=sun*panelLight*exchange(highStone,face,nn,panelArea);
+  bounce+=vec3(2.85,2.7,2.35)*exchange(overhead,vec3(0.,-1.,0.),nn,opened*area2);
+
   if(eclipse.x>0.&&kind!=9&&kind!=10){
     light+=sun*lunar*(lamp(vec3(-6.48,10.7,-7.5),nn,v,5.)*.26+lamp(vec3(0.,.3,-7.5),nn,v,1.8)*.21);
     light+=sun*eclipse.z*lamp(vec3(0.,.32,-7.5),nn,v,6.)*.053;
@@ -383,7 +482,9 @@ void main(){
     light+=sun*lamp(vec3(-.25,1.7,19.5),nn,v,7.)*gate*.52*
       (1.-smoothstep(.65*reach,1.35*reach,abs(p.x)));
   }
-  light*=occ;
+  // Corners occlude ambient light. The wall receiving the daylight
+  // must not occlude its own view of the aperture and the lit floor.
+  light=light*occ+bounce;
   // A fixed slit through the roof sieves the same sunlight into the passage.
   if(p.z>18.99){
     float contact=smoothstep(.02,.42,min(2.54-abs(p.x),3.64-p.y));
@@ -403,10 +504,18 @@ void main(){
   }
   float direct=irradiance(p,nn,1.);
   float returned=irradiance(p,nn,-1.);
+  if(disturbed&&opening>0.&&abs(p.x-wallPlane)<.29&&nn.x>.3&&abs(p.z-focus.y)<4.8){
+    // Project the bundle to the depth of the fluted face. Its small
+    // relief is resolved with the direction of the central ray.
+    vec2 uv=wallUV(vec2(p.z,p.y+(p.x-wallPlane)/.62));
+    if(uv.y>0.&&uv.y<1.)
+      returned+=textureLod(bed,uv,1.1).r*max(0.,dot(nn,vec3(1.,-1./.62,0.)));
+  }
   // Absorption and scattering act over both segments of the reflected path.
-  float h=p.z>19.?3.6:15.;
   vec3 indirect=light;
-  light+=sun*7.5*(direct*exp(-.02471*(h-p.y))+returned*exp(-.02471*(15.+p.y)));
+  if(direct>0.)direct*=sunlightAt(p,1.);
+  if(returned>0.)returned*=sunlightAt(p,-1.);
+  light+=sun*directSun*(direct+returned);
   vec3 color=base*light;
   if(garment){
     vec3 reflected=reflect(-v,nn);
@@ -433,38 +542,34 @@ void main(){
     if(p.z>19.)refl=min(refl,vec3(.29,.215,.142));
     color=mix(color,refl,fresnel);
     if(floorR<1.28){
-      vec2 m=p.xz-focus;
-      float joint=abs(cos(3.*atan(m.y,m.x)))*floorR/3.;
-      float aa=max(.0004,.5*fwidth(joint)),edgeAA=max(.0004,.5*fwidth(floorR));
-      float rib=1.-smoothstep(.006-aa,.006+aa,joint);
+      float edgeAA=max(.0004,.6*fwidth(floorR));
       float rim=smoothstep(1.2-edgeAA,1.2+edgeAA,floorR);
-      vec3 brass=vec3(.145,.065,.016)*light*(.72+.35*grit);
-      vec3 glass=refl*.84+vec3(.0015)*light;
-      color=mix(mix(glass,brass,max(rim,rib)),color,smoothstep(1.235-edgeAA,1.235+edgeAA,floorR));
+      vec3 gasket=vec3(.014,.019,.018)*light;
+      color=mix(mix(refl*.84,gasket,rim),color,smoothstep(1.211-edgeAA,1.211+edgeAA,floorR));
     }
     if(liquidSurface){
       vec2 r=p.xz;
       vec3 wave=elevation(r);
       vec3 normal=normalize(vec3(wave.x,1.,wave.z));
-      vec2 ripple=normal.xz;
+
       vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen);
-      float thickness=filmThickness(r,ripple);
-      vec3 film=coating(abs(dot(v,normal)),thickness);
-      color=mix(underWater(r,v,normal,wave.y,indirect),water,film);
+      float fresnelWater=waterReflectance(abs(dot(v,normal)));
+      color=mix(underWater(r,v,normal,wave.y,indirect),water,fresnelWater);
     }
   }
   if(kind==4)color=texture2D(reflectedWall,screen).rgb*.88;
   if(kind==1){
     vec3 dir=reflect(-v,nn);
-    vec3 spec=normalize(vec3(9.3,15.,-7.5)-p);
+    vec3 spec=normalize(overhead-p);
     float sheen=glossLobe(nn,v,spec,finish.roughness+.14);
-    float returnGloss=glossLobe(nn,v,normalize(vec3(-6.48,11.,-7.5)-p),.53);
-    color+=base*(.003+.013*pow(1.-min(1.,abs(dot(v,nn))),3.)+
-      (.11*pow(max(0.,dot(dir,spec)),12.)+.62*sheen+.23*returnGloss)*through);
+    float returnGloss=glossLobe(nn,v,normalize(highStone-p),.53);
+    vec3 skyGlint=sky*(.04+.027*opened)*pow(1.-min(1.,abs(dot(v,nn))),3.);
+    color+=base*(skyGlint+(.042*pow(max(0.,dot(dir,spec)),12.)+.17*sheen)*through+
+      sun*.085*returnGloss*panelArea*panelLight);
   }
   if(kind==7){
     vec2 q=p.xz-slitFoot-3.6*slope;
-    if(slit(p)>.5)color=well(q,-v,false);
+    if(slit(p)>.5)color=slitView(q,-v);
     if(abs(q.x-pilotCentre)<.17&&abs(q.y)<.1){
       float aa=max(.0004,.5*length(fwidth(q)));
       color+=sun*(2.+64.*solarRadiance(-v,.08))*
@@ -490,31 +595,40 @@ void main(){
       color*=2.6+7.5*(1.-smoothstep(.33,.56,off));
     }
   }
-  if(kind==5){
+  if(kind==17){
+    // Screw phase is fixed in the rotating shaft's own frame. Suppress
+    // subpixel grooves at long distances, without stopping the shaft.
+    float turn=atan(materialPoint.y,materialPoint.x)/6.2831853;
+    float phase=materialPoint.z/${well.lead}-turn;
+    float fine=1.-smoothstep(.18,.57,fwidth(phase));
+    color*=.73+.27*cos(6.2831853*phase)*fine;
+  }
+  if(kind==13){
+    // Sky-lit skew reveal. The interior sees more sky near the top.
+    float y=clamp((p.y-15.)/${well.rise},0.,1.);
+    color=base*vec3(.87,.84,.77)*(.67+1.35*y)*(.98+grit*.32);
+  }
+  if(kind==14)color=vec3(2.85,2.7,2.35)*(.85-.4*v.y)+sun*75.*solarRadiance(-v,.08);
+  if(kind==15){
+    // Secondary stop and pinhole plate only enter the path on the return.
     vec2 q=p.xz-focus-15.*slope;
     float r=length(q);
-    if(r<3.12){
-      vec2 relative=q-vec2(2.07*(1.-alignment),0.);
-      float a=atan(relative.y,relative.x);
-      float blade=fract(12.*a/6.283185+2.*length(relative)+opening+.5*alignment);
-      color=(.05+.95*opened)*vec3(.082,.069,.053)*(.62+blade*.35)*smoothstep(0.,.035,blade);
-      if(r>2.96)color*=.27;
-
-      if(opening>0.&&aperture(q,.005)>.5)color=well(q,-v,true);
-      if(eclipse.z>0.&&r<eclipse.z*2.72){
-        vec2 hole=holeCentre(q);
-        float local=distance(q,hole);
-        float aa=max(.0004,.5*length(fwidth(q)));
-        color=vec3(.014,.011,.008)*(.63+.21*cos(r*43.)+.21*noise(p.xz*87.));
-        if(local<.031)color=vec3(.027,.017,.007);
-        color+=sun*(1.1+70.*solarRadiance(-v,.08))*(1.-smoothstep(bore-aa,bore+aa,local))*min(1.,bore/aa);
-        float axis=length(vec2(q.x*.85,q.y));
-        if(axis<.48)color=vec3(.082,.054,.024)*(.17+.5*abs(cos(axis*52.)));
-        if(axis<.22)color=vec3(.004,.006,.007);
-        if(axis<.053){
-          vec2 sunPoint=vec2(dot(-v,across),-v.z)/(field*max(.001,dot(-v,toSun)));
-          color=vec3(.039,.066,.082)+eclipse.w*sun*(.24+86.*solarDisc(sunPoint,.055));
-        }
+    float stop=wellRadius*(1.-eclipse.x+eclipse.z);
+    if(eclipse.x<=0.||(eclipse.z<=0.&&stopCoordinate(q)<stop))discard;
+    color=bladeMetal(q,stop);
+    if(eclipse.z>0.&&stopCoordinate(q)<stop){
+      vec2 hole=holeCentre(q);
+      float local=distance(q,hole);
+      float aa=max(.0004,.5*length(fwidth(q)));
+      color=vec3(.014,.011,.008)*(.63+.21*cos(r*43.)+.21*noise(p.xz*87.));
+      if(local<.031)color=vec3(.027,.017,.007);
+      color+=sun*(1.1+70.*solarRadiance(-v,.08))*(1.-smoothstep(bore-aa,bore+aa,local))*min(1.,bore/aa);
+      float axis=length(vec2(q.x*.85,q.y));
+      if(axis<.48)color=vec3(.082,.054,.024)*(.17+.5*abs(cos(axis*52.)));
+      if(axis<.22)color=vec3(.004,.006,.007);
+      if(axis<.053){
+        vec2 sunPoint=vec2(dot(-v,across),-v.z)/(field*max(.001,dot(-v,toSun)));
+        color=vec3(.039,.066,.082)+eclipse.w*sun*(.24+86.*solarDisc(sunPoint,.055));
       }
     }
   }
@@ -522,12 +636,8 @@ void main(){
   vec3 front;
   color=color*transmission(ro,p,front)*path.a+path.rgb;
   if(pass==0&&front.x>0.&&ro.x<analyzer){
-    // Air to low-iron glass, s and p. The reflected view is clipped
-    // at this same plane, so it includes a reflection of the visitor.
-    float c=abs(v.x),g=sqrt(1.52*1.52+c*c-1.);
-    float rs=(c-g)/(c+g);
-    float rp=(2.3104*c-g)/(2.3104*c+g);
-    float f=.5*(rs*rs+rp*rp);
+    // Single-layer antireflection coating on the analyzer cover.
+    vec3 f=coating(abs(v.x));
     float atten=exp(-.022*length(ro-front));
     color=mix(color,texture2D(reflectedGlass,screen).rgb*atten+path.rgb,f);
   }
@@ -562,7 +672,11 @@ export const dustFragment =
   `
   varying float intensity;
   void main(){
-    float a=shaft(p,1.,0)+shaft(p,-1.,0)+slit(p)*visible(p,0,1.);
+    float a=0.;
+    for(int i=0;i<32;i+=4){
+      a+=shaft(p,1.,i)+shaft(p,-1.,i)+slit(p)*visible(p,i,1.);
+    }
+    a*=.125*exp(-.015*length(p-cameraPosition));
     float edge=max(0.,1.-2.*length(gl_PointCoord-.5));
-    gl_FragColor=vec4(sun*3.8,edge*edge*intensity*a);
+    gl_FragColor=vec4(sun*2.15,edge*edge*intensity*a);
   }`;
