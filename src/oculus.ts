@@ -1,3 +1,4 @@
+import { stroke } from './drive.ts';
 import { MathUtils } from 'three';
 import { tilt } from './sun.ts';
 import { optics } from './eclipse.ts';
@@ -22,14 +23,8 @@ export const closedEdge = -well.radius - well.runout;
 export const travelTime = (2 * well.radius + 4 * well.runout) / well.speed;
 const ramp = (2 * well.runout) / well.speed;
 
-// Integral of a half-cosine velocity ramp. Zero acceleration at the
-// stops and at the transition to the constant-speed part of the track.
-export function edgeAt(t: number): number {
-  if (t <= 0) return closedEdge;
-  if (t >= travelTime) return -closedEdge;
-  if (t > travelTime - ramp) return -edgeAt(travelTime - t);
-  if (t >= ramp) return -well.radius + well.speed * (t - ramp);
-  return closedEdge + (well.speed / 2) * (t - (ramp / Math.PI) * Math.sin((t * Math.PI) / ramp));
+export function edgeAt(t: number) {
+  return closedEdge + stroke(t, -2 * closedEdge, travelTime, ramp);
 }
 
 // Area fraction and first moment of the circular segment below the edge.

@@ -1,3 +1,4 @@
+import { cell } from './impact.ts';
 import { axisZ, fold, wetStop } from './crossing.ts';
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -58,7 +59,17 @@ export class Mason {
     this.add(new T.TorusGeometry(r, w, 10, 144, Math.PI), 0, y, z, c, kind);
   }
   slab(x: number, z: number, w: number, d: number, c = 0x494848, kind = paving) {
-    this.add(new T.PlaneGeometry(w, d).rotateX(-Math.PI / 2), x, 0, z, c, kind);
+    const moving = kind === water && x >= 0;
+    this.add(
+      new T.PlaneGeometry(w, d, moving ? Math.round(w / cell) : 1, moving ? Math.round(d / cell) : 1).rotateX(
+        -Math.PI / 2,
+      ),
+      x,
+      0,
+      z,
+      c,
+      kind,
+    );
   }
   tread([x, z, w, d]: Readonly<Footprint>, side = 1) {
     this.box(x * side, 0.003, z, w * 2, 0.006, d * 2, iron, metal);

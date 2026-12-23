@@ -1,5 +1,8 @@
+import { extinction } from './transport.ts';
+import { sprayAir } from './spray.ts';
+import { waterOptics } from './basin.ts';
 import * as T from 'three';
-import { arches, internalPath, stream, span, launchHeight, cutDuration, nozzleRadius } from './jet.ts';
+import { arches, guidedFan, stream, span, launchHeight, cutDuration, nozzleRadius } from './jet.ts';
 import type { Mason } from './vault.ts';
 
 const V = T.Vector3;
@@ -62,9 +65,12 @@ void main(){
   gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);
 }`;
 const glassFragment =
+  extinction +
+  sprayAir +
+  waterOptics +
   goldLight +
   `
-uniform float seconds;
+uniform float power;
 uniform sampler2D grain;
 varying vec3 world,radial;
 varying vec4 phase;
@@ -72,13 +78,13 @@ void main(){
   vec4 jet=jetState[int(phase.w+.5)];
   float age=phase.x,birth=pipes-age-jet.x;
   if(!hasWater(jet,age))discard;
-  float power=jet.w;
+  float guided=jet.w;
   float cut=jet.z-age;
   float lip=min(birth,min(abs(cut),abs(cut-gapLength)));
   vec3 n=normalize(radial);
   vec3 v=normalize(cameraPosition-world);
   float incidence=max(0.,dot(n,v));
-  float fresnel=.0204+.9796*pow(1.-incidence,5.);
+  float fresnel=waterReflectance(incidence);
   float phaseNoise=texture2D(grain,vec2(phase.y*28.,birth*12.)/512.).r;
   float ripple=texture2D(grain,vec2(phase.y*7.+phaseNoise*.14,birth*28.)/512.).r;
   vec3 ray=reflect(-v,n);
@@ -90,13 +96,16 @@ void main(){
   // follow the water and slow as they approach the apex.
   float bubbles=smoothstep(.71,.91,texture2D(grain,vec2(birth*33.,phase.y*4.)/512.).r);
   glitter+=bubbles*(.3+.67*phaseNoise);
-  float falloff=exp(-length(cameraPosition-world)*.044);
+  float falloff=wetPath(cameraPosition,world);
   // Cool grazing reflections from the two ports leading to the rain vault.
-  float sky=pow(abs(ray.z),9.)+.36*pow(max(0.,ray.y),5.);
+  float toward=(-50.-world.z)/max(.001,ray.z);
+  vec2 hit=world.xy+ray.xy*toward;
+  float ports=step(.0,ray.z)*(1.-smoothstep(1.7,2.1,abs(abs(hit.x)-8.8)))*step(0.,hit.y)*step(hit.y,4.);
+  float sky=power*(.56*ports+.21*pow(abs(ray.z),9.));
   float rim=pow(1.-incidence,2.);
-  vec3 reflected=vec3(.39,.67,.78)*(.056+.67*sky+.25*rim);
-  vec3 outLight=(reflected+sodium*power*(.054+.37*stripe))*glitter;
-  outLight+=vec3(.30,.60,.78)*(.06+.31*ripple)*exp(-lip*80.);
+  vec3 reflected=vec3(.39,.67,.78)*(.029+.62*sky+.21*rim)*(.55+.45*power);
+  vec3 outLight=(reflected+sodium*guided*(.107+.67*stripe+.12*bubbles))*glitter;
+  outLight+=vec3(.30,.60,.78)*(.06+.31*ripple)*(.2+.8*power)*exp(-lip*80.);
   float alpha=.31+.69*fresnel;
   gl_FragColor=vec4(outLight*falloff,alpha);
 }`;
@@ -107,9 +116,9 @@ const lineVertex =
   goldLight +
   `
 attribute vec3 opposite;
-attribute vec2 control;
+attribute vec4 control;
 uniform float pixelHeight;
-varying float across,weight,power;
+varying float across,weight,power,age;
 varying vec3 world;
 void main(){
   world=position;
@@ -117,21 +126,27 @@ void main(){
   vec4 b=viewMatrix*vec4(opposite,1.);
   vec2 dir=normalize(b.xy*a.z-a.xy*b.z+vec2(.0000001));
   float pixels=.016*pixelHeight/max(.05,-a.z);
-  across=control.x;
+  across=control.x;age=control.w;
   weight=min(1.,pixels);
-  power=jetState[int(control.y+.5)].w;
+  power=jetState[int(control.y+.5)].w*control.z;
   a.xy+=vec2(dir.y,-dir.x)*across*.033*max(1.,1./pixels);
   gl_Position=projectionMatrix*a;
 }`;
 const lineFragment =
+  extinction +
+  sprayAir +
   goldLight +
   `
-varying float across,weight,power;
+uniform sampler2D grain;
+varying float across,weight,power,age;
 varying vec3 world;
 void main(){
-  float d=distance(world,cameraPosition);
-  float shape=exp(-across*across*24.)+.095*exp(-across*across*3.);
-  gl_FragColor=vec4(sodium*(weight*power*shape*2.85*exp(-d*.054)),1.);
+
+  float shape=exp(-across*across*10.)+.18*exp(-across*across*2.);
+  // Fine entrained bubbles carry scattering material downstream.
+  float scatter=texture2D(grain,vec2(67.*(pipes-age),world.z*7.)/512.).r;
+  shape*=.38+1.24*scatter;
+  gl_FragColor=vec4(sodium*(weight*power*shape*1.72*wetPath(world,cameraPosition)),1.);
 }`;
 
 function material(
@@ -153,7 +168,7 @@ function material(
   return mat;
 }
 
-export function guides(uniforms: Record<string, T.IUniform>) {
+export function guides(uniforms: Record<string, T.IUniform>, drops: Float32Array) {
   const positions: number[] = [],
     normals: number[] = [],
     parcel: number[] = [],
@@ -164,8 +179,7 @@ export function guides(uniforms: Record<string, T.IUniform>) {
     indices: number[] = [];
   const nodes = 240,
     sides = 20;
-  const rays: number[] = [],
-    jetIds: number[] = [];
+
   arches.forEach(({ rise, z, angle }, index) => {
     const { section, duration } = stream(rise);
     for (let i = 0; i <= nodes; i++) {
@@ -184,20 +198,19 @@ export function guides(uniforms: Record<string, T.IUniform>) {
         if (i < nodes && j < sides) faces.push(first, first + 1, second, first + 1, second + 1, second);
       }
     }
-    const path = internalPath(rise, angle);
-    path.forEach(({ p }, i) => {
-      rays.push(p.x, p.y, z);
-      jetIds.push(index);
-      if (!i) return;
-      const prev = path[i - 1]!.p;
-      const first = ends.length / 3;
-      for (const s of [-1, 1]) {
-        ends.push(prev.x, prev.y, z, p.x, p.y, z);
-        opposites.push(p.x, p.y, z, prev.x, prev.y, z);
-        control.push(s, index, -s, index);
-      }
-      indices.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
-    });
+    for (const { path, weight } of guidedFan(rise, angle)) {
+      path.forEach(({ p }, i) => {
+        if (!i) return;
+        const prev = path[i - 1]!.p;
+        const first = ends.length / 3;
+        for (const s of [-1, 1]) {
+          ends.push(prev.x, prev.y, z, p.x, p.y, z);
+          opposites.push(p.x, p.y, z, prev.x, prev.y, z);
+          control.push(s, index, weight, path[i - 1]!.u * duration, -s, index, weight, path[i]!.u * duration);
+        }
+        indices.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+      });
+    }
   });
   const jets = new T.BufferGeometry();
   jets.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
@@ -208,51 +221,21 @@ export function guides(uniforms: Record<string, T.IUniform>) {
   const strands = new T.BufferGeometry();
   strands.setAttribute('position', new T.Float32BufferAttribute(ends, 3));
   strands.setAttribute('opposite', new T.Float32BufferAttribute(opposites, 3));
-  strands.setAttribute('control', new T.Float32BufferAttribute(control, 2));
+  strands.setAttribute('control', new T.Float32BufferAttribute(control, 4));
   strands.setIndex(indices);
 
-  const bounces = new T.BufferGeometry();
-  bounces.setAttribute('position', new T.Float32BufferAttribute(rays, 3));
-  bounces.setAttribute('jetId', new T.Float32BufferAttribute(jetIds, 1));
-  const flecks = new T.Points(
-    bounces,
-    material(
-      goldLight +
-        `
-    attribute float jetId;
-    uniform float pixelHeight;
-    varying float power;
-    void main(){
-      vec4 view=viewMatrix*vec4(position,1.);
-      gl_Position=projectionMatrix*view;
-      gl_PointSize=clamp(pixelHeight*.062/max(.01,-view.z),2.,24.);
-      power=jetState[int(jetId+.5)].w*min(1.,gl_PointSize*.25);
-    }`,
-      goldLight +
-        `
-    varying float power;
-    void main(){
-      vec2 q=gl_PointCoord-.5;
-      gl_FragColor=vec4(sodium*power*1.35*exp(-dot(q,q)*22.),1.);
-    }`,
-      uniforms,
-      true,
-    ),
-  );
   const glass = new T.Mesh(jets, material(glassVertex, glassFragment, uniforms, false));
   const raysVisible = new T.Mesh(strands, material(lineVertex, lineFragment, uniforms, true));
   // Drops thrown off by the flared receiving mouths. Their start times
   // follow the leading edge of each water jet, ahead of the optical gate.
   const spray = new T.BufferGeometry();
-  const drops: number[] = [],
-    timing: number[] = [];
+  const timing: number[] = [];
   arches.forEach(({ z }, i) => {
-    for (let j = 0; j < 620; j++) {
-      drops.push(Math.random(), Math.random(), Math.random());
+    for (let j = 0; j < drops.length / (3 * arches.length); j++) {
       timing.push(i, z);
     }
   });
-  spray.setAttribute('position', new T.Float32BufferAttribute(drops, 3));
+  spray.setAttribute('position', new T.BufferAttribute(drops, 3));
   spray.setAttribute('timing', new T.Float32BufferAttribute(timing, 2));
   const splashes = new T.Points(
     spray,
@@ -264,7 +247,7 @@ export function guides(uniforms: Record<string, T.IUniform>) {
     varying float power,alpha;
     void main(){
       float velocity=.45+1.64*position.z;
-      float life=(velocity+sqrt(velocity*velocity+10.2))/9.81;
+      float life=(velocity+sqrt(velocity*velocity+2.*9.81*.52))/9.81;
       float t=mod(pipes+position.y,life);
       float a=position.x*6.283185;
       float r=.07+t*(.61+position.z*.46);
@@ -349,9 +332,9 @@ export function guides(uniforms: Record<string, T.IUniform>) {
   flecksAtCut.renderOrder = 10;
   const group = new T.Group();
   group.add(flecksAtCut, splashes);
-  group.add(glass, raysVisible, flecks);
+  group.add(glass, raysVisible);
   glass.renderOrder = 6;
   raysVisible.renderOrder = 7;
-  flecks.renderOrder = 8;
+
   return group;
 }

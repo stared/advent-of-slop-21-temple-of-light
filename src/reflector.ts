@@ -1,3 +1,4 @@
+import { dry, extinction } from './transport.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
 import { thresholds, crosses } from './route.ts';
@@ -127,7 +128,9 @@ const vector = (v: T.Vector3) =>
     .map((x) => x.toFixed(5))
     .join(',') +
   ')';
-const fragment = `
+const fragment =
+  extinction +
+  `
 centroid varying vec3 p;
 varying vec3 n;
 varying vec4 surface;
@@ -135,7 +138,7 @@ uniform vec3 eye;
 uniform mat4 projectionMatrix;
 uniform sampler2D grain,reflectedFloor;
 uniform int pass;
-uniform float seconds,flux,received,pipes,heading;
+uniform float flux,received,jetFlux,heading;
 uniform vec4 spots[${apertureCount}];
 uniform vec2 interruption[${apertureCount}];
 const vec3 source=${vector(emitter)};
@@ -151,7 +154,7 @@ float hash(vec2 q){return texture2D(grain,q/512.).r-.5;}
 float bell(float r,float w){return exp(-r*r/(w*w));}
 float irradiance(vec3 at,vec3 q,vec3 normal,float r){
   vec3 d=at-q;
-  return (.13+.87*max(0.,dot(normal,normalize(d))))*r*r/(r*r+dot(d,d));
+  return clearPath(length(d))*max(0.,dot(normal,normalize(d)))*r*r/(r*r+dot(d,d));
 }
 
 vec3 stone(vec3 q,vec3 nn,vec3 view,int kind,vec3 base){
@@ -164,15 +167,21 @@ vec3 stone(vec3 q,vec3 nn,vec3 view,int kind,vec3 base){
   float occ=nn.y>.64?.31+.69*smoothstep(.02,.53,length(q.xz-eye.xz)):.36+.64*smoothstep(0.,1.28,q.y);
   vec3 light=ambient*(.052+.33*flux);
   light+=white*(.62*flux*irradiance(source,q,nn,2.4)+1.14*received*irradiance(target,q,nn,2.7));
-  light+=white*flux*.24*irradiance(vec3(-28.,9.2,clamp(q.z,-65.,-49.)),q,nn,4.7);
-  light+=vec3(.84,.338,.11)*smoothstep(3.,11.,pipes)*.36*irradiance(vec3(-11.,2.7,-57.),q,nn,3.8);
+  // Only illuminated patches of the imperfect silver scatter light.
+  for(int i=0;i<${apertureCount};i++){
+    vec3 at=spots[i].xyz;
+    float leg=distance(at,source);
+    float lit=interruption[i].x<leg?interruption[i].y:1.;
+    light+=white*spots[i].w*lit*clearPath(leg)*.023*irradiance(at,q,nn,3.8);
+  }
+  light+=vec3(.84,.338,.11)*jetFlux*.36*irradiance(vec3(-11.,2.7,-57.),q,nn,3.8);
   vec3 colour=base*light*occ;
   if(kind==1){
     vec3 incoming=normalize(target-q);
     float falloff=4./(4.+dot(q-target,q-target));
     colour+=base*white*received*falloff*glossLobe(nn,view,incoming,.44);
   }
-  if(kind==1||kind==4)colour+=white*(.016+.08*flux)*pow(1.-abs(dot(view,nn)),3.);
+  if(kind==1||kind==4)colour+=light*(.16+.42*flux)*pow(1.-abs(dot(view,nn)),3.);
   return colour;
 }
 
@@ -203,7 +212,7 @@ vec3 glass(vec3 q,vec3 view){
   for(int i=0;i<${apertureCount};i++){
     vec3 normal=normalize(spots[i].xyz-target);
     float d=distance(normal,dir);
-    light+=spots[i].w*interruption[i].y*(9.*bell(d,.054)+.33*bell(d,.18)+.075*bell(d,.66));
+    light+=.91*clearPath(pathLength-targetR)*spots[i].w*interruption[i].y*(9.*bell(d,.054)+.33*bell(d,.18)+.075*bell(d,.66));
   }
   return colour+white*light+vec3(1.,.63,.32)*received*.113;
 }
@@ -226,10 +235,8 @@ float pencil(vec3 ro,vec3 rd,float farClip,vec3 a,vec3 axis,float len,
   if(d2>11.*w2)return 0.;
   float lengthThrough=min(min(farClip,len),w*inversesqrt(sin2));
   float visible=.5+.5*smoothstep(0.,lengthThrough,min(t,farClip-t));
-  vec3 pt=ro+rd*t;
-  float eddy=.87+.38*hash(pt.zy*.83+.37*pt.x-vec2(.042,.083)*seconds)
-                +.27*hash(pt.yz*3.1-.12*seconds);
-  return power*visible*lengthThrough*.0081*exp(-d2/w2-.021*t)*eddy/max(.0001,w2);
+  float sourcePath=a.z==source.z?u:pathLength-u;
+  return power*visible*lengthThrough*.0081*exp(-d2/w2)*clearPath(sourcePath+t)/max(.0001,w2);
 }
 vec3 atmosphere(vec3 ro,vec3 rd,float limit){
   if(flux<.0001||abs(ro.x+28.)>abs(rd.x)*limit+.74)return vec3(0.);
@@ -298,7 +305,7 @@ vec3 reflected(vec3 q,vec3 d){
   float body=box(local,ray,vec3(0.,.73,0.),vec3(.28,.725,.18));
   if(face<farClip){farClip=face;colour=white*(.013+.18*flux);}
   if(body<farClip){farClip=body;colour=vec3(.004);}
-  return colour*exp(-.027*farClip)+atmosphere(q,d,farClip);
+  return colour*clearPath(farClip)+atmosphere(q,d,farClip);
 }
 void main(){
   vec3 view=normalize(cameraPosition-p);
@@ -317,7 +324,7 @@ void main(){
       float r=distance(p,spots[i].xyz);
       float size=${divergence}*distance(spots[i].xyz,source);
       float before=interruption[i].x<distance(spots[i].xyz,source)?interruption[i].y:1.;
-      colour+=white*spots[i].w*before*(1.62*bell(r,size)+.125*bell(r,size*2.85));
+      colour+=white*spots[i].w*clearPath(distance(p,source))*before*(1.62*bell(r,size)+.125*bell(r,size*2.85));
     }
   }
   if(kind==4)colour=lampSurface(p,view);
@@ -329,7 +336,7 @@ void main(){
     vec3 image=textureLod(reflectedFloor,uv+vec2(.002,.011)*hash(p.xz*32.),1.6).rgb;
     colour=mix(colour,image,.044+.44*pow(1.-abs(view.y),5.));
   }
-  colour=mix(ambient*(.031+.15*flux),colour,exp(-.023*dist));
+  colour=mix(ambient*(.031+.15*flux),colour,clearPath(dist));
   colour+=atmosphere(ro,-view,dist);
   gl_FragColor=vec4(colour,1.);
 }`;
@@ -410,8 +417,8 @@ export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group)
       total += power;
       light += power * sample.y;
     }
-    flux.value = Math.sqrt(total / spots.length);
-    received.value = Math.sqrt(light / spots.length);
+    flux.value = total / spots.length;
+    received.value = (0.91 * Math.exp(-dry * (2 * major - globeRadius)) * light) / spots.length;
   }
   return { group, floor, material, advance, prepare };
 }

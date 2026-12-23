@@ -125,3 +125,12 @@ export function transmitted(time: number, index: number) {
   );
   return x * x * (3 - 2 * x);
 }
+
+// Finite meridional fan at the injection lens. Independent rays preserve
+// the concentration near the lip and gradually separate downstream.
+export function guidedFan(rise: number, centre: number) {
+  return [1, 12, 66, 220, 495, 792, 924, 792, 495, 220, 66, 12, 1].map((weight, i) => ({
+    weight: weight / 4096,
+    path: internalPath(rise, centre + 0.004 * (i - 6)),
+  }));
+}

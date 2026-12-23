@@ -196,3 +196,21 @@ export function causticMap(uniforms: Record<string, T.IUniform>, optics: string)
     },
   };
 }
+
+export const waterImage = `
+// Follow the specular ray to the ceiling or a wall. Project that point
+// into the planar reflection, rather than scrolling a noise displacement.
+vec3 waterImage(vec3 x,vec3 ray,vec2 screen,vec3 centre,vec3 extent){
+  if(ray.y<=0.)return textureLod(reflectedFloor,screen,.62).rgb;
+  vec3 t=(extent-sign(ray)*(x-centre))/max(abs(ray),vec3(.0000001));
+  float lengthToRoom=min(t.x,min(t.y,t.z));
+  vec3 hit=x+ray*lengthToRoom;
+  vec4 c=projectionMatrix*viewMatrix*vec4(hit.x,-hit.y,hit.z,1.);
+  vec2 uv=c.xy/max(.01,c.w)*.5+.5;
+  uv.x=1.-uv.x;
+  vec2 edge=min(uv,1.-uv);
+  float support=smoothstep(0.,.065,min(edge.x,edge.y))*smoothstep(.0,.06,ray.y);
+  vec3 distant=textureLod(reflectedFloor,mix(screen,uv,support),.62).rgb;
+  return distant;
+}
+`;

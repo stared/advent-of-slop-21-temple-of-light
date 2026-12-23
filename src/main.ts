@@ -1,3 +1,4 @@
+import { sheet } from './scan.ts';
 import { paddle, wavemaker } from './wake.ts';
 import { well, segment, closedEdge } from './oculus.ts';
 import { angleMirrors } from './return.ts';
@@ -6,7 +7,7 @@ import { lanternShadows } from './lanterns.ts';
 import { delayTable, panelX } from './polariscope.ts';
 import { mirrorCamera, reflectPatch } from './mirror.ts';
 import { rainbow } from './bow.ts';
-import { foldNormal, bend, reveal, facePoint, fold, axisZ } from './crossing.ts';
+import { foldedFootprint, foldNormal, bend, reveal, facePoint, fold, axisZ } from './crossing.ts';
 import { causticMap } from './basin.ts';
 import { vision } from './vision.ts';
 import { circulation } from './air.ts';
@@ -74,7 +75,9 @@ grain.needsUpdate = true;
 const air = circulation();
 const highAir = circulation(true);
 const pool = wavemaker();
+const footprint = foldedFootprint(sunlight, sheet.z);
 const uniforms = {
+  footprint: { value: new T.Vector4(0, 0, sheet.z, 0) },
   wake: { value: pool.texture },
   waterLevel: { value: 0 },
   disturbed: { value: false },
@@ -138,7 +141,7 @@ for (let i = 0; i < motes.length; i += 3) {
   motes[i + 2] = Math.random() * 5.4 - 10.2;
 }
 dustGeometry.setAttribute('position', new T.BufferAttribute(motes, 3));
-const dustUniforms = { ...uniforms, pixelHeight: { value: 0 } };
+const dustUniforms = { ...uniforms, highCloud: { value: highAir.texture }, pixelHeight: { value: 0 } };
 const dust = new T.Points(
   dustGeometry,
   new T.ShaderMaterial({
@@ -157,9 +160,9 @@ const gate = northGate();
 const sideGate = eastGate();
 const passage = reveal();
 let transmission = 1;
-const east = daylight({ ...dustUniforms, cloud: { value: highAir.texture } });
+const east = daylight({ ...dustUniforms, flow: wing.flow });
 hall.add(east.group);
-const west = reflector({ ...dustUniforms, pipes: wing.pipes }, person);
+const west = reflector({ ...dustUniforms, jetFlux: wing.jetFlux }, person);
 hall.add(west.group);
 let eastGap = 0;
 let northGap = 0;
@@ -419,6 +422,7 @@ function arrive(dt: number) {
   northDoors[1]!.position.x = northGap;
   const cross = passage(dt, pos.x, pos.z, crosses(pos.x, pos.z, thresholds.projector));
   east.shutter.position.y = cross.lift;
+  if (cross.lift !== uniforms.lift.value) footprint(cross.lift, uniforms.footprint.value);
   uniforms.lift.value = cross.lift;
   transmission = cross.laser;
   if (cross.start) sound?.waterGate(false, !cross.open);
@@ -433,7 +437,7 @@ function arrive(dt: number) {
   if (side.release) sound?.east(false);
   if (side.settle) sound?.east(true);
   west.advance(dt, pos.x, pos.z);
-  wing.advance(dt);
+  wing.advance(dt, northGap);
   if (travel.release) sound?.north(false);
   if (travel.settle) sound?.north(true);
   const pressed =

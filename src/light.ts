@@ -1,12 +1,13 @@
+import { extinction, exchange } from './transport.ts';
 import { well } from './oculus.ts';
 import { columnStep } from './air.ts';
 import { pivot } from './eclipse.ts';
 import { theatre } from './lanterns.ts';
 import { glass } from './polariscope.ts';
-import { waves, bathPaths } from './basin.ts';
+import { waterImage, waves, bathPaths } from './basin.ts';
 import { finishes } from './finishes.ts';
 import { instrument } from './heliograph.ts';
-function vertexWithWater(water = '') {
+export function vertexWithWater(water = '', kind = 12) {
   return `
 ${water}
 attribute vec4 finish;
@@ -20,7 +21,7 @@ void main(){
   materialPoint=position;
   n=mat3(modelMatrix)*normal;
   vec4 world=modelMatrix*vec4(position,1.);
-  ${water ? 'if(finish.w==12.)world.y=elevation(world.xz).y;' : ''}
+  ${water ? `if(finish.w==${kind}.)world.y=elevation(world.xz).y;` : ''}
   p=world.xyz;
   gl_Position=projectionMatrix*viewMatrix*world;
 }`;
@@ -152,9 +153,14 @@ float fog(vec3 x){
 }
 // Extinction is per metre along the ray. Both volumes use the same
 // time interpolation. The haze integral is normalized to two hall heights.
-const float dry=.006, mist=.056;
+${extinction}
+float hallPath(vec3 a,vec3 b){
+  float wet=0.;
+  for(int i=0;i<8;i++)wet+=fog(mix(a,b,(float(i)+.5)/8.));
+  return exp(-distance(a,b)*(dry+mist*wet/8.));
+}
 float sunlightAt(vec3 x,float s){
-  if(x.z>19.)return exp(-.01765*(3.6-x.y));
+  if(x.z>19.)return clearPath(max(0.,3.6-x.y)*length(vec2(1.,slope.x)));
   vec3 size=vec3(textureSize(columns,0));
   vec2 foot=x.xz-focus-s*x.y*slope;
   vec3 uv=vec3(.5,x.y/15.,.5);
@@ -182,7 +188,7 @@ float slitHaze(vec3 o,vec3 d,float distanceToSurface){
     vec3 x=o+d*mix(near,far,(float(i)+jitter)/20.);
     lit+=slit(x)*visible(x,(7*i+int(jitter*32.))%32,1.);
   }
-  return .011*lit*(far-near)*exp(-.03*near);
+  return .011*lit*(far-near)*hallPath(o,o+d*near);
 }
 `;
 const rays =
@@ -285,12 +291,7 @@ vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
 // Approximate the three extended sources by discs of equal area at
 // their illuminated centroids. Both projected cosines must be positive.
 // radius2 = illuminated area / pi. Avoid a point singularity close up.
-float exchange(vec3 at,vec3 outward,vec3 normal,float radius2){
-  vec3 d=at-p;
-  float r2=max(.00001,dot(d,d));
-  float facing=max(0.,dot(normal,d))*max(0.,dot(-d,outward))/r2;
-  return facing*radius2/(radius2+r2)*exp(-.015*sqrt(r2));
-}
+${exchange}
 ${theatre}
 ${glass}
 // The narrow slit above the approach is a separate, fixed light well.
@@ -364,21 +365,7 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   return etaWater*etaWater*(rock*light*attenuation+(1.-attenuation)*vec3(.042,.083,.086)*indirect);
 }
 
-// Follow the specular ray to the ceiling or a wall. Project that point
-// into the planar reflection, rather than scrolling a noise displacement.
-vec3 waterImage(vec3 x,vec3 ray,vec2 screen){
-  if(ray.y<=0.)return textureLod(reflectedFloor,screen,.62).rgb;
-  vec3 t=(vec3(15.,15.,19.)-sign(ray)*x)/max(abs(ray),vec3(.0000001));
-  float lengthToRoom=min(t.x,min(t.y,t.z));
-  vec3 hit=x+ray*lengthToRoom;
-  vec4 c=projectionMatrix*viewMatrix*vec4(hit.x,-hit.y,hit.z,1.);
-  vec2 uv=c.xy/max(.01,c.w)*.5+.5;
-  uv.x=1.-uv.x;
-  vec2 edge=min(uv,1.-uv);
-  float support=smoothstep(0.,.065,min(edge.x,edge.y))*smoothstep(.0,.06,ray.y);
-  vec3 distant=textureLod(reflectedFloor,mix(screen,uv,support),.62).rgb;
-  return distant;
-}
+${waterImage}
 void main(){
   int kind=int(surface.w+.5);
   bool liquidSurface=kind==12;
@@ -552,7 +539,7 @@ void main(){
       vec3 wave=elevation(r);
       vec3 normal=normalize(vec3(wave.x,1.,wave.z));
 
-      vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen);
+      vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen,vec3(0.),vec3(15.,15.,19.));
       float fresnelWater=waterReflectance(abs(dot(v,normal)));
       color=mix(underWater(r,v,normal,wave.y,indirect),water,fresnelWater);
     }
@@ -638,7 +625,7 @@ void main(){
   if(pass==0&&front.x>0.&&ro.x<analyzer){
     // Single-layer antireflection coating on the analyzer cover.
     vec3 f=coating(abs(v.x));
-    float atten=exp(-.022*length(ro-front));
+    float atten=hallPath(ro,front);
     color=mix(color,texture2D(reflectedGlass,screen).rgb*atten+path.rgb,f);
   }
   if(bays.x>.001){
@@ -674,9 +661,9 @@ export const dustFragment =
   void main(){
     float a=0.;
     for(int i=0;i<32;i+=4){
-      a+=shaft(p,1.,i)+shaft(p,-1.,i)+slit(p)*visible(p,i,1.);
+      a+=(shaft(p,1.,i)+slit(p)*visible(p,i,1.))*sunlightAt(p,1.)+shaft(p,-1.,i)*sunlightAt(p,-1.);
     }
-    a*=.125*exp(-.015*length(p-cameraPosition));
+    a*=.125*hallPath(cameraPosition,p);
     float edge=max(0.,1.-2.*length(gl_PointCoord-.5));
     gl_FragColor=vec4(sun*2.15,edge*edge*intensity*a);
   }`;

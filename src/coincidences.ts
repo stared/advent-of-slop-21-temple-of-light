@@ -1,10 +1,13 @@
+import { extinction } from './transport.ts';
 import * as T from 'three';
 import { detector, mask, pairSource, elevation } from './pairs.ts';
 
 // Two phosphor spots are driven by one coincidence. The infrared paths
 // themselves contribute no radiance to the view.
 const slots = 16384;
-const vertex = `
+const vertex =
+  extinction +
+  `
 attribute vec3 event;
 uniform float time,pixelHeight;
 varying vec2 local;
@@ -22,7 +25,7 @@ void main(){
   float width=max(.023,minSize);
   local=position.xy;
   hit+=width*(vec3(position.x,0.,0.)+vertical*position.y);
-  brightness=pow(.023/width,1.3)*exp(-.022*distanceToScreen);
+  brightness=pow(.023/width,1.3)*clearPath(distanceToScreen);
   gl_Position=projectionMatrix*viewMatrix*vec4(hit,1.);
 }`;
 const fragment = `

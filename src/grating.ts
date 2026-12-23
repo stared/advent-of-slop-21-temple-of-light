@@ -83,3 +83,36 @@ export function spectrum() {
   table.needsUpdate = true;
   return table;
 }
+
+// Integrate the same spectrum used for direct light into strips for the
+// diffuse return. Split exactly where the order leaves the floor for the
+// wall. Keep signed RGB until the contributions are summed.
+export function spectralStrips() {
+  const data = solarSpectrum();
+  const edge =
+    low +
+    Math.round(roof.period * (incidence + (eastWall - roof.x) / Math.hypot(eastWall - roof.x, roof.y)) - low);
+  const patches: T.Vector4[] = [],
+    energy: T.Vector3[] = [];
+  for (const [lo, hi] of [
+    [low, edge],
+    [edge, high],
+  ] as const) {
+    const count = Math.ceil((hi - lo) / 25);
+    for (let i = 0; i < count; i++) {
+      const left = lo + Math.round(((hi - lo) * i) / count),
+        right = lo + Math.round(((hi - lo) * (i + 1)) / count);
+      const a = land(left)!,
+        b = land(right)!,
+        centre = land((left + right) * 0.5)!;
+      const width = Math.hypot(b.x - a.x, b.y - a.y);
+      patches.push(new T.Vector4(centre.x, centre.y, width, centre.y > 0 ? 1 : 0));
+      energy.push(
+        new T.Vector3()
+          .fromArray(data, 4 * (right - low))
+          .sub(new T.Vector3().fromArray(data, 4 * (left - low))),
+      );
+    }
+  }
+  return { patches, energy };
+}

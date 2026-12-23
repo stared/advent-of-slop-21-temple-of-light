@@ -1,25 +1,25 @@
+import { rainColumn } from './sheet.ts';
+import { extinction } from './transport.ts';
+import { sprayAir } from './spray.ts';
 import { foldLight, dropletLight } from './fold.ts';
 import * as T from 'three';
-import { lens, sheet, head, speed, gravity, throwDistance, scanExtent, farScale, flight } from './scan.ts';
+import { lens, sheet, head, throwDistance, scanExtent, farScale, flight } from './scan.ts';
 
 const constant = (x: number) => x.toFixed(7);
 const vector = (p: T.Vector3) => 'vec3(' + p.toArray().map(constant).join(',') + ')';
 
-export const rainOptics = `
-uniform float seconds, beam, flow, power;
+export const rainOptics =
+  extinction +
+  sprayAir +
+  `
+uniform float seconds, beam, power;
 uniform sampler2D grain, trace;
 const vec3 lens=${vector(lens)};
 const vec3 screenCentre=${vector(sheet)};
-const float dropHeight=${constant(head)};
-const float g=${constant(gravity)};
-const float initialSpeed=${constant(speed)};
 const float range=${constant(throwDistance)};
 const float farRatio=${constant(farScale)};
 const vec3 laser=vec3(.035,.72,1.);
-float hash(vec2 p){return texture2D(grain,p/512.).r;}
-float flight(float y){
-  return (sqrt(initialSpeed*initialSpeed+2.*g*max(dropHeight-y,0.))-initialSpeed)/g;
-}
+${rainColumn}
 vec2 projected(vec3 p){
   float t=range/max(.001,lens.z-p.z);
   return (p.xy-lens.xy)*t+lens.xy-screenCentre.xy;
@@ -32,31 +32,9 @@ float scanning(vec3 p){
   float ratio=(lens.z-p.z)/range;
   return laserLine(projected(p))/max(.15,ratio);
 }
-// A travelling envelope at the header modulates the number of drops.
-// The time of release is the same at every point on a ballistic trajectory.
-float flux(float x,float birth){
-  float gap=smoothstep(.72,.99,cos(.73*birth)*cos(1.37*birth+.5));
-  float slant=x+.25*sin(x*.93+1.3*birth);
-  float veil=smoothstep(-.4,.74,cos(1.73*slant+1.54*birth)+.28*sin(5.*slant-birth));
-  return smoothstep(.0,1.3,birth)*(1.-gap*.88*veil)*(.84+.16*veil);
-}
-float sheetOffset(float x,float age,float birth){
-  return age*(.072*sin(4.85*x+3.1*birth)+.042*sin(10.2*x-5.3*birth)+.12*sin(.74*x+1.45*birth));
-}
-float drift(float x,float age,float birth){
-  float spread=.17*sign(x)*smoothstep(3.,5.4,abs(x));
-  return age*(.082*sin(2.4*x+2.7*birth)+.108*cos(2.18*birth+.8*x)+spread);
-}
-float thickness(vec2 at){
-  float age=flight(at.y),birth=flow-age;
-  float jet=hash(vec2(at.x*10.,birth*4.));
-  float broken=hash(vec2(at.x*73.,birth*21.));
-  float rim=1.-smoothstep(5.15,5.66,abs(at.x-drift(at.x,age,birth)));
-  return rim*flux(at.x,birth)*(.62+.52*jet+.43*broken)*(3.85/(1.6+age*g));
-}
 float passed(vec2 q){
   vec3 ray=screenCentre+vec3(q,0.)-lens;
-  return exp(-3.5*thickness(q+screenCentre.xy)*length(ray)/range);
+  return sheetPass(onSheet(lens+ray,ray).xy,range/length(ray));
 }
 // Green stores the part of the trace intercepted by the falling water.
 // The final mip level is an area integral, the others give the nearby
@@ -99,20 +77,16 @@ void main(){
   // The scattered ray can cross the screen a second time on the way
   // to the eye. Use the same optical depth in both directions.
   if((world.z-screenCentre.z)*(cameraPosition.z-screenCentre.z)<0.){
-    vec3 pane=world+toEye*((screenCentre.z-world.z)/toEye.z);
+    vec3 pane=onSheet(world+toEye*((screenCentre.z-world.z)/toEye.z),toEye);
     if(pane.y>0.&&pane.y<dropHeight)
-      trans*=exp(-3.5*thickness(pane.xy)/max(.08,abs(toEye.z)));
+      trans*=sheetPass(pane.xy,toEye.z);
   }
-  float fog=.31+.76*hash(world.xz*.58+world.y*.34+vec2(.02,-.038)*seconds)
-                +.53*hash(world.yz*1.1-.083*seconds);
-  fog*=.39+.29*exp(-abs(world.z+41.)*.36);
-  fog*=.76+.53*hash(world.yz*.62+.37*world.x+vec2(.08,-.13)*seconds);
-  float distanceToEye=length(cameraPosition-world);
+  float fog=.38;
   // A thin swept surface has a long optical path near tangency. Give
   // the source a finite waist and the sheet a finite thickness.
   float cosine=abs(dot(toEye,normalize(normalToFan)));
   float chord=inversesqrt(cosine*cosine+.0017);
-  float intensity=beam*chord*trans*fog*exp(-.034*(along+distanceToEye))*
+  float intensity=beam*chord*trans*fog*clearPath(along)*wetPath(world,cameraPosition)*
     (.63+.37*phase)*.34/(along+.30);
   gl_FragColor=vec4(laser*intensity,1.);
 }`;
@@ -149,11 +123,11 @@ void main(){
   float scattering=.61+.34*forward(cosine,.58);
   float captured=intercepted();
   vec3 water=(vec3(.002,.0017,.0013)+vec3(.18,.50,.63)*.025*captured)*density;
-  water+=laser*(3.25*line+.009*captured+localSpill(world.xy))*scattering*density;
+  water+=laser*(3.25*line+.009*captured+localSpill(world.xy))*scattering*density*clearPath(distance(world,lens));
   if(lift>2.){
-    vec2 nearest=vec2(clamp(world.x,-4.65,-.84),3.55);
+    vec2 nearest=vec2(footprint.x+clamp(world.x-footprint.x,-1.9,1.9),footprint.y);
     float d2=dot(world.xy-nearest,world.xy-nearest);
-    water+=daylightColour*density*smoothstep(2.42,4.62,lift)*(.004+.024/(1.+d2*.156));
+    water+=daylightColour*density*footprint.w*(.004+.024/(1.+d2*.156));
   }
   if(lift>2.&&abs(world.y-turn.y)<1.56){
     float white=linkLight(world);
@@ -164,7 +138,7 @@ void main(){
       water+=scattering*white*escape*density*8.6;
     }
   }
-  water*=exp(-.019*length(eyeRay));
+  water*=wetPath(cameraPosition,world);
   gl_FragColor=vec4(water,opacity);
 }`;
 
@@ -197,7 +171,7 @@ void main(){
   float radius=2.*length(gl_PointCoord-.5);
   float strength=bright*pow(max(0.,1.-radius),1.7);
   float line=scanning(world);
-  gl_FragColor=vec4((vec3(.0009,.0007,.00045)+daylightColour*(linkLight(world)*.144+smoothstep(2.42,4.62,lift)*.009)+laser*(.043*intercepted()+line*12.))*strength,1.);
+  gl_FragColor=vec4((vec3(.0009,.0007,.00045)+daylightColour*(linkLight(world)*.144+footprint.w*.009)+laser*(.043*intercepted()+line*12.))*strength,1.);
 }`;
 
 // A cloud of short-lived droplets leaves the pool with an upward velocity.
@@ -207,12 +181,16 @@ const splashVertex =
 uniform float pixelHeight;
 varying float splash;
 void main(){
+  float period=flight(0.);
+  float t=mod(flow+position.y,period);
+  float birth=flow-period-t;
   float life=.21+.38*position.z;
-  float t=mod(flow+position.y,life);
+
   float angle=position.y*163.82;
-  vec3 p=vec3(position.x+.77*t*cos(angle),.5*g*t*(life-t),screenCentre.z+1.22*t*sin(angle));
+  vec3 p=vec3(position.x+drift(position.x,period,birth)+(position.z-.5)*period*.34+.77*t*cos(angle),
+    .5*g*t*(life-t),screenCentre.z+sheetOffset(position.x,period,birth)+(position.z-.5)*(.08+.48*period)+1.22*t*sin(angle));
   gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
-  splash=flux(position.x,flow-${constant(flight(0))}-t)*(.3+.7*position.z);
+  splash=step(t,life)*flux(position.x,birth)*(.3+.7*position.z);
   gl_PointSize=clamp(pixelHeight*.017/max(.1,gl_Position.w),1.6,7.);
 }`;
 const splashFragment =
@@ -222,10 +200,14 @@ const splashFragment =
 varying float splash;
 void main(){
   float radius=2.*length(gl_PointCoord-.5);
-  gl_FragColor=vec4((vec3(.0019,.0015,.0009)+daylightColour*smoothstep(2.42,4.62,lift)*.041+vec3(.20,.64,.76)*intercepted()*.053)*splash*max(0.,1.-radius),1.);
+  gl_FragColor=vec4((vec3(.0019,.0015,.0009)+daylightColour*footprint.w*.041+vec3(.20,.64,.76)*intercepted()*.053)*splash*max(0.,1.-radius),1.);
 }`;
 
-export function waterCurtain(geometry: T.BufferGeometry, uniforms: Record<string, T.IUniform>) {
+export function waterCurtain(
+  geometry: T.BufferGeometry,
+  uniforms: Record<string, T.IUniform>,
+  rain: Float32Array,
+) {
   function material(vertexShader: string, fragmentShader: string, additive = true) {
     const material = new T.ShaderMaterial({
       vertexShader,
@@ -248,18 +230,11 @@ export function waterCurtain(geometry: T.BufferGeometry, uniforms: Record<string
   const net = new T.PlaneGeometry(12.66, head, 190, 165).translate(0, head / 2, sheet.z);
   add(new T.Mesh(net, material(sheetVertex, sheetFragment, false)), 2);
   add(new T.Mesh(geometry, material(volumeVertex, volumeFragment)), 3);
-  function seeds(count: number) {
-    const positions = new Float32Array(count * 3);
-    for (let i = 0; i < positions.length; i += 3) {
-      positions[i] = (Math.random() - 0.5) * 11.04;
-      positions[i + 1] = Math.random() * flight(0);
-      positions[i + 2] = Math.random();
-    }
-    const drops = new T.BufferGeometry();
-    drops.setAttribute('position', new T.BufferAttribute(positions, 3));
-    return drops;
-  }
-  add(new T.Points(seeds(65000), material(sprayVertex, sprayFragment)), 4);
-  add(new T.Points(seeds(7500), material(splashVertex, splashFragment)), 5);
+  const particles = new T.BufferGeometry();
+  particles.setAttribute('position', new T.BufferAttribute(rain, 3));
+  add(new T.Points(particles, material(sprayVertex, sprayFragment)), 4);
+  const returns = new T.BufferGeometry();
+  returns.setAttribute('position', new T.BufferAttribute(rain.subarray(0, 22500), 3));
+  add(new T.Points(returns, material(splashVertex, splashFragment)), 5);
   return curtain;
 }

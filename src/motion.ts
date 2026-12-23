@@ -1,3 +1,4 @@
+import { stroke } from './drive.ts';
 import { MathUtils, Vector3 } from 'three';
 import { edgeAt, travelTime, well } from './oculus.ts';
 
@@ -30,7 +31,7 @@ export function arrival() {
     const previousDoor = door;
     if (release || door > 0) door += dt;
     const settle = previousDoor < settled && door >= settled;
-    const gap = 2.04 * MathUtils.smoothstep(door, 0.16, settled);
+    const gap = stroke(door - 0.16, 2.04, settled - 0.16, 0.48);
     entered ||= inside;
     const before = elapsed - latch;
     if (entered && door > 0) elapsed += dt;

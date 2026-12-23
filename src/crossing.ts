@@ -1,4 +1,5 @@
-import { MathUtils, Vector3 } from 'three';
+import { stroke } from './drive.ts';
+import { MathUtils, Vector3, type Vector4 } from 'three';
 import { tilt } from './sun.ts';
 import { roof } from './grating.ts';
 
@@ -59,8 +60,47 @@ export function reveal() {
       start: open !== wasOpen,
       open,
       settle,
-      lift: 5.16 * MathUtils.smootherstep(travel, 0.78, duration),
+      lift: stroke(travel - 0.78, 5.16, duration - 0.78, 0.58),
       laser: !open && travel > 0 ? 0 : 1 - MathUtils.smootherstep(travel, 0.05, 1.86),
     };
+  };
+}
+
+// Sort equal-power bundles by the height needed to clear both faces of
+// the shutter. A prefix sum gives the energy and centroid of the exposed
+// part of the footprint without repeating the quadrature every frame.
+export function foldedFootprint(slopes: readonly { x: number; y: number }[], screenZ: number) {
+  const samples: { height: number; at: Vector3 }[] = [];
+  for (const s of slopes) {
+    const incoming = new Vector3(-s.x, -1, -s.y);
+    const outgoing = incoming.clone().reflect(foldNormal);
+    for (let i = 0; i < 16; i++) {
+      const origin = new Vector3(roof.x + roof.width * ((i + 0.5) / 16 - 0.5), roof.y, bend.z);
+      for (let j = 0; j < 20; j++) {
+        origin.z = bend.z + 2 * fold.halfLength * ((j + 0.5) / 20 - 0.5);
+        // Parametrize by z at the mirror. Correct the incident z at
+        // the roof so each sample falls on the active silver rectangle.
+        const t = bend.clone().sub(origin).dot(foldNormal) / (incoming.x * foldNormal.x - foldNormal.y);
+        const hit = new Vector3(origin.x - s.x * t, origin.y - t, origin.z);
+        const u = hit.x - bend.x - tilt * (hit.y - bend.y);
+        if (Math.abs(u) > fold.halfWidth || Math.abs(origin.z + s.y * t - roof.z) > roof.length / 2) continue;
+        const height = rayAtX(hit, outgoing, fold.shutterX).y + 0.12 * Math.abs(outgoing.y / outgoing.x);
+        samples.push({ height, at: hit.clone().addScaledVector(outgoing, (screenZ - hit.z) / outgoing.z) });
+      }
+    }
+  }
+  samples.sort((a, b) => a.height - b.height);
+  const sum = [new Vector3()];
+  for (const { at } of samples) sum.push(sum.at(-1)!.clone().add(at));
+  return (lift: number, out: Vector4) => {
+    let lo = 0,
+      hi = samples.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (samples[mid]!.height < lift) lo = mid + 1;
+      else hi = mid;
+    }
+    const p = sum[lo]!;
+    return lo ? out.set(p.x / lo, p.y / lo, p.z / lo, lo / samples.length) : out.set(0, 0, screenZ, 0);
   };
 }

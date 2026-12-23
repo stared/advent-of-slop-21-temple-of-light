@@ -1,3 +1,4 @@
+import { stroke } from './drive.ts';
 import * as T from 'three';
 import { solarRadius, tilt, count } from './sun.ts';
 
@@ -120,7 +121,6 @@ export function heliographRay(u: number, v: number, dx = 0, dz = 0) {
   return { hit, position };
 }
 
-const ease = T.MathUtils.smootherstep;
 export const witnessRadius = 0.286;
 
 // Fraction of a coaxial disc inside the straight blades. When only
@@ -136,11 +136,7 @@ export function stopFraction(radius: number, apothem: number) {
 
 // Constant feed between short run-in and run-out ramps.
 function bladeTravel(t: number, start: number, stop: number) {
-  const f = T.MathUtils.clamp((t - start) / (stop - start), 0, 1);
-  const a = 0.1;
-  if (f < a) return (f * f) / (2 * a * (1 - a));
-  if (f > 1 - a) return 1 - (1 - f) ** 2 / (2 * a * (1 - a));
-  return (f - a / 2) / (1 - a);
+  return stroke(t - start, 1, stop - start, (stop - start) * 0.1);
 }
 export function plateAt(t: number) {
   // A small stop stays open while the trunnions turn. The beam is
@@ -148,9 +144,9 @@ export function plateAt(t: number) {
   const fraction = witnessRadius / optics.radius;
   return {
     close: (1 - fraction) * bladeTravel(t, 1.3, 6.6) + fraction * bladeTravel(t, 12.9, 13.8),
-    turn: ease(t, 6.3, 12.9),
+    turn: stroke(t - 6.3, 1, 6.6, 0.96),
     holes: bladeTravel(t, 13.9, 16.3),
-    lens: ease(t, 16.9, 20.45),
+    lens: stroke(t - 16.9, 1, 3.55, 0.46),
   };
 }
 export function homecoming() {

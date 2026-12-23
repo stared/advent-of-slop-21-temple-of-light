@@ -1,3 +1,5 @@
+import { rainColumn } from './sheet.ts';
+import { extinction } from './transport.ts';
 import { waterOptics } from './basin.ts';
 import { foldLight } from './fold.ts';
 import { finishes } from './finishes.ts';
@@ -6,9 +8,10 @@ import { vertexShader } from './light.ts';
 import { tilt } from './sun.ts';
 import { sunlight, solarTable, resolution, obliquity } from './eclipse.ts';
 import { photosphere } from './heliograph.ts';
-import { roof, incidence, spectrum, low, high } from './grating.ts';
+import { roof, incidence, spectralStrips, spectrum, low, high } from './grating.ts';
 import { cloister } from './return.ts';
 
+const strips = spectralStrips();
 const fragment =
   photosphere +
   `
@@ -22,10 +25,8 @@ uniform vec4 bendPlane;
 uniform sampler2D grain, reflectedFloor, integral, skyTable, foldView;
 uniform highp sampler2DShadow solarDepth;
 uniform int pass;
-uniform float seconds, alignment, gap;
-uniform vec2 angles[32],slopes[32];
-uniform highp sampler3D cloud;
-uniform float cloudBlend;
+uniform float alignment, gap;
+uniform vec2 angles[32];
 
 const vec3 slit=vec3(${roof.x}.,${roof.y}.,${roof.z});
 const float width=${roof.width}, halfLength=${roof.length / 2}.;
@@ -34,9 +35,11 @@ const vec3 sun=vec3(1.,.839,.66);
 const vec3 sky=vec3(.36,.60,.82);
 
 ${finishes}
+${extinction}
+${rainColumn}
 ${foldLight}
 ${waterOptics}
-float noise(vec2 q){return texture2D(grain,q/512.).r-.5;}
+
 vec3 integralTo(float nm){
   float index=clamp(nm-${low}.,0.,${high - low}.);
   int i=min(${high - low - 1},int(index));
@@ -102,10 +105,10 @@ vec3 irradiance(vec3 q,vec3 nn){
   if(q.x>slit.x-width*.5){
     vec3 incoming=normalize(vec3(slit.x-q.x,h,0.));
     float irradiance=dot(incoming,nn)/max(.07,incoming.y);
-    return 10.1*max(0.,irradiance)*exp(-.017*length(slit.xy-q.xy))*max(vec3(0.),band(q))*visibility(q,true);
+    return 10.1*max(0.,irradiance)*galleryPath(q,vec3(slit.xy,q.z))*max(vec3(0.),band(q))*visibility(q,true);
   }
   if(abs(q.x-slit.x+.62*h)>.7)return vec3(0.);
-  return sun*2.7*max(0.,dot(nn,normalize(vec3(.62,1.,0.))))*exp(-.021*h)*visibility(q,false)*clippedByMirror(q);
+  return sun*2.7*max(0.,dot(nn,normalize(vec3(.62,1.,0.))))*galleryPath(q,vec3(slit.xy,q.z))*visibility(q,false)*clippedByMirror(q);
 }
 
 // The solar disc broadens the edge of the undispersed footprint.
@@ -115,13 +118,9 @@ vec2 interval(float x,float v,float radius){
   return -x*scale+vec2(-1.,1.)*abs(scale)*radius;
 }
 float density(vec3 q){
-  vec3 coord=(q-vec3(16.,0.,-73.))/vec3(36.,22.,57.);
-  vec2 states=texture(cloud,coord).rg;
-  float wet=mix(states.r,states.g,cloudBlend);
-  vec2 shift=vec2(.1,.14)*seconds;
-  float eddy=noise(q.xy*.84+q.z*.38-.44*shift);
-  return max(.05,.4+.78*wet+.5*eddy+.45*noise(q.zy*.27+.2*shift)+.16*noise(q.zy*4.12-.72*shift));
+  return (.0015+mist*condensed(q))/.0045;
 }
+vec3 skyAt(vec3 q){return vec3(slit.xy,q.z);}
 vec3 scatter(vec3 ro,vec3 rd,float limit){
   vec2 z=interval(ro.z-slit.z,rd.z,halfLength+.18);
   z=vec2(max(0.,z.x),min(limit,z.y));
@@ -136,7 +135,7 @@ vec3 scatter(vec3 ro,vec3 rd,float limit){
       vec3 q=ro+t*rd;
       float h=max(.001,slit.y-q.y);
       float hit=whiteSlit(q,h)*clippedByMirror(q);
-      zero+=density(q)*hit*exp(-.016*(t+1.18*h))*dd;
+      zero+=density(q)*hit*galleryPath(ro,q)*galleryPath(q,skyAt(q))*dd;
     }
   }
   float forward=max(0.,dot(rd,normalize(vec3(.62,1.,0.))));
@@ -151,7 +150,7 @@ vec3 scatter(vec3 ro,vec3 rd,float limit){
     if(up.x>.5*width-.22*up.y || up.x<-.5*width-6.*up.y)continue;
     float dist=length(up);
     float forward=max(0.,dot(rd.xy,up)/max(.01,dist));
-    float weight=steps*density(q)*lateral(q,dist)*exp(-.016*(t+dist))*(.15+.52*pow(forward,9.));
+    float weight=steps*density(q)*lateral(q,dist)*galleryPath(ro,q)*galleryPath(q,skyAt(q))*(.15+.52*pow(forward,9.));
     result+=band(q)*weight*dist/max(.15,up.y);
   }
   return max(vec3(0.),result);
@@ -174,6 +173,45 @@ vec3 poolColour(vec3 v,vec2 screen,vec3 illumination){
   vec3 returnLight=vec3(.21,.236,.218)*illumination*lining.colour;
   vec3 under=returnLight*absorbed+vec3(.024,.043,.053)*illumination*(1.-absorbed);
   return mix(under,image,waterReflectance(dot(normal,v)));
+}
+
+// Analytic form factor of a long emitting strip. Integrate both cosines
+// and inverse square falloff over the visible length. The transverse
+// coordinate is approximated by the strip centre with finite width.
+uniform vec4 patches[${strips.patches.length}];
+uniform vec3 energy[${strips.patches.length}];
+float strip(vec2 at,float size,vec2 outward,vec3 nn,vec2 ends){
+  vec2 u=at-p.xy;
+  float facing=-dot(outward,u);
+  if(facing<=0.)return 0.;
+  float a=dot(nn.xy,u);
+  vec2 z=ends-p.z;
+  if(nn.z>.0001)z.x=max(z.x,-a/nn.z);
+  else if(nn.z<-.0001)z.y=min(z.y,-a/nn.z);
+  else if(a<=0.)return 0.;
+  if(z.y<=z.x)return 0.;
+  float r2=dot(u,u)+size*size/12.;
+  float r=sqrt(r2);
+  vec2 integral=(a/r2*(z/(r2+z*z)+atan(z/r)/r)-nn.z/(r2+z*z))*.5;
+  float path=length(vec2(r,clamp(0.,z.x,z.y)));
+  return max(0.,facing*(integral.y-integral.x)*clearPath(path)/3.14159265);
+}
+vec3 stoneReturn(vec3 nn){
+  vec2 extent=slit.zz+vec2(-halfLength,halfLength);
+  vec2 white=vec2(slit.x-${tilt}*slit.y,0.);
+  vec2 up=vec2(0.,1.);
+  // The portion intercepted by the turning mirror never hits this floor.
+  float zero=strip(white,width,up,nn,vec2(extent.x,turn.z-halfMirror))
+            +strip(white,width,up,nn,vec2(turn.z+halfMirror,extent.y));
+  vec3 colour=sun*2.7*zero*width*.42*clearPath(length(slit.xy-white));
+  vec3 dispersed=vec3(0.);
+  for(int i=0;i<${strips.patches.length};i++){
+    vec4 patchInfo=patches[i];
+    vec2 normal=patchInfo.w>.5?vec2(-1.,0.):up;
+    float fraction=strip(patchInfo.xy,patchInfo.z,normal,nn,extent);
+    dispersed+=energy[i]*fraction*clearPath(length(slit.xy-patchInfo.xy));
+  }
+  return colour+max(vec3(0.),dispersed)*width*10.1*vec3(.39,.35,.29);
 }
 
 vec3 indirect(vec3 at,vec3 nn,float r){
@@ -206,10 +244,7 @@ void main(){
   vec3 light=sky*(.022+.012*nn.y);
   light+=central*(
     sky*1.56*indirect(vec3(32.,21.9,along),nn,5.6)
-    + sun*.76*indirect(vec3(18.36,.62,along),nn,4.35)
-    + vec3(.08,.31,1.)*.34*indirect(vec3(41.,.6,along),nn,5.4)
-    + vec3(.33,1.,.07)*.27*indirect(vec3(47.,.6,along),nn,4.8)
-    + vec3(1.,.13,.034)*.49*indirect(vec3(51.5,4.,along),nn,5.4)
+    + stoneReturn(nn)
   );
   if(central<1.){
     float neck=p.z<-44.?-78.:-11.;
@@ -221,7 +256,7 @@ void main(){
     light+=sun*alignment*gap*.31*indirect(vec3(14.5,2.,-11.),nn,3.22);
   }
   if(p.x<24.&&abs(p.z+48.)<9.){
-    light+=sun*.27*indirect(vec3(14.55,3.54,-47.6),nn,2.4)*(1.-smoothstep(2.,4.7,lift))*smoothstep(14.42,14.54,p.x);
+    light+=sun*.27*indirect(vec3(14.55,3.54,-47.6),nn,2.4)*(1.-footprint.w)*smoothstep(14.42,14.54,p.x);
     light+=sun*.56*indirect(vec3(20.56,3.55,-50.05),nn,1.44);
     light+=sky*.35*indirect(vec3(16.,1.8,-48.3),nn,2.15);
   }
@@ -252,7 +287,7 @@ void main(){
   }else if(p.x<22.){
     colour+=base*daylightColour*(linkLight(p)*max(0.,dot(-sunlightIntoRain,nn)))*1.58;
   }
-  if(kind==1)colour+=surface.rgb*(.015+.25*pow(1.-abs(dot(v,nn)),4.));
+  if(kind==1)colour+=light*surface.rgb*(.09+.86*pow(1.-abs(dot(v,nn)),4.));
   if(kind==4){
     // Through the grating each viewing direction admits its own narrow
     // slice of the Sun. The rest of the window transmits diffuse sky.
@@ -276,12 +311,12 @@ void main(){
       colour=mix(colour,reflection,f);
     }
   }
-  float haze=exp(-distanceToEye*.016);
+  float haze=galleryPath(ro,p);
   vec3 air=vec3(.021,.036,.048)*(.16+.84*central);
   if(p.x<shutterX&&lift<.2)air*=.22;
   colour=mix(air,colour,haze);
   colour+=scatter(ro,-v,distanceToEye);
-  colour+=sharedAir(ro,-v,distanceToEye,seconds);
+  colour+=sharedAir(ro,-v,distanceToEye);
   gl_FragColor=vec4(colour,1.);
 }`;
 export function daylight(uniforms: Record<string, T.IUniform>) {
@@ -293,6 +328,8 @@ export function daylight(uniforms: Record<string, T.IUniform>) {
     uniforms: {
       ...uniforms,
       integral: { value: spectrum() },
+      patches: { value: strips.patches },
+      energy: { value: strips.energy },
       skyTable: { value: solarTable() },
       gap,
       angles: { value: angles },

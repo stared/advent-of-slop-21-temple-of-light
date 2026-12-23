@@ -23,6 +23,21 @@ export function rainFlux(x: number, birth: number) {
   );
   return T.MathUtils.smoothstep(birth, 0, 1.3) * (1 - gap * 0.88 * veil) * (0.84 + 0.16 * veil);
 }
+// Passing the second tread requests projection. Even at running speed
+// it waits for the full release envelope to reach the collector.
+export function rainSequence() {
+  let flow = 0,
+    time = 0,
+    requested = false;
+  return (dt: number, inPassage: boolean, onTread: boolean, restart = false) => {
+    if (flow > 0 || inPassage) flow += dt;
+    requested ||= onTread;
+    if (restart) time = 0;
+    if (requested) time += Math.min(dt, Math.max(0, flow - flight(0) - 1.3));
+    return { flow, time };
+  };
+}
+
 export const scanExtent = 4.2;
 export const farScale = (lens.z - absorber) / throwDistance;
 

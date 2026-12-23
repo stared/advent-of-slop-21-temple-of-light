@@ -52,7 +52,7 @@ float projector(int channel,vec3 nn){
     vec2 uv=tile(i)+.5+local/1.04;
     amount+=weight*texture(lanternDepth,vec3(.1*uv,depth));
   }
-  return amount/32.*radiance*55./(.12+dot(direction,direction));
+  return hallPath(p,p+direction)*amount/32.*radiance*55./(.12+dot(direction,direction));
 }
 // Low aerosol density in the dry aisle. At each sample, take one ray
 // through the square source, stratifying over the length of the chord.
@@ -74,7 +74,7 @@ vec3 lanternAir(vec3 start,vec3 ray,float distanceLimit,float jitter){
       float transmission=texture(lanternDepth,vec3(.1*uv,1.-.1/d));
       float range=d*d+dot(relative,relative);
       float mu=dot(ray,vec3(d,-relative.yx))*inversesqrt(range);
-      scattered[k]+=transmission*weight*(.5+pow(max(0.,mu),8.))/(.068+range);
+      scattered[k]+=hallPath(start,q)*clearPath(sqrt(range))*transmission*weight*(.5+pow(max(0.,mu),8.))/(.068+range);
     }
   }
   return .011*scattered*stepSize*smoothstep(0.,1.,bays.x);

@@ -1,3 +1,4 @@
+import { stroke } from './drive.ts';
 import { axisZ, fold } from './crossing.ts';
 // Plan of the water vaults, in metres. Rectangles are centre and half extents.
 // Keep a small clearance around wet coping, wall faces and the moving gate.
@@ -41,8 +42,7 @@ function gate(onTread: (x: number, z: number) => boolean) {
     const release = time === 0 && onTread(x, z);
     const before = time;
     if (release || time > 0) time += dt;
-    const f = Math.max(0, Math.min(1, (time - 0.16) / 3.2));
-    return { release, settle: before < 3.36 && time >= 3.36, gap: 2.24 * f * f * (3 - 2 * f) };
+    return { release, settle: before < 3.36 && time >= 3.36, gap: stroke(time - 0.16, 2.24, 3.2, 0.48) };
   };
 }
 
@@ -89,7 +89,7 @@ export function blockedReturn(x: number, z: number, opening: number) {
   return returnPools.some((pool) => inPool(x, z, pool));
 }
 
-export const northGate = () => gate((x, z) => z <= -15.1 && Math.abs(x) < 2.1);
+export const northGate = () => gate((x, z) => z <= -15.1 && z >= -18.98 && Math.abs(x) < 2.1);
 export const eastGate = () => gate((x, z) => crosses(x, z, thresholds.return));
 export function inMirrorRoom(x: number, z: number) {
   return z <= -50.32 && z >= -63.68 ? x < -11.62 : x < -12.02 && z < -40;
