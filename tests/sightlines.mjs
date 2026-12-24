@@ -52,6 +52,30 @@ test('the sweep clears the header and reaches the absorber', () => {
 });
 
 const chamber = structure(mat);
+test('door reveals have one exposed face across room boundaries', () => {
+  const entry = build(mat);
+  entry.hall.updateMatrixWorld(true);
+  const surfaces = [chamber, east.structure, entry.wall, entry.architecture, gallery.rain];
+  function check(origin, direction) {
+    const hits = new T.Raycaster(origin, direction, 0, 3).intersectObjects(surfaces);
+    const front = hits.filter((h) => h.face.normal.dot(direction) < 0);
+    assert.ok(front.length, `gap at ${origin.toArray()}`);
+    const adjacent = front.filter((h) => h.distance - front[0].distance < 0.0001);
+    assert.equal(adjacent.length, 1, `coincident faces at ${front[0].point.toArray()}`);
+  }
+  const up = new V(0, 1, 0);
+  for (const x of [24, 32]) for (const z of [-8.05, -8.19, -8.45]) check(new V(x + 0.34, 1.637, z), up);
+  for (const z of [-25.94, -19.3, -19.1, 19.12, 19.93]) check(new V(0.38, 1.637, z), up);
+  for (const x of [15.07, 15.3]) check(new V(x, 1.637, -11), up);
+  for (const s of [-1, 1]) {
+    const across = new V(s, 0, 0);
+    for (const x of [24, 32])
+      for (const z of [-8.01, -8.13, -8.27, -8.32, -8.61, -8.76]) check(new V(x, 1.637, z), across);
+    for (const z of [-19.13, -19.24, -25.91]) check(new V(0, 1.637, z), across);
+    for (const x of [15.01, 15.14, 15.24]) check(new V(x, 1.637, -11), new V(0, 0, s));
+  }
+});
+
 test('the entire overhead plate clears the flared rim from both entrances and the far bank', () => {
   const { x, z, height } = court;
   for (const eye of [

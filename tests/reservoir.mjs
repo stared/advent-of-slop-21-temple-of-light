@@ -52,6 +52,30 @@ test('both edges of every returned solar bundle fall inside the collecting face'
     }
   }
 });
+test('the collector seen across the pool and through the insert is the same site', () => {
+  // Look perpendicular to the walkway. Two rays from the same eye
+  // cross the water 1.48 m apart and meet within one millimetre.
+  const eye = new T.Vector3(-0.9, 1.62, silver.z);
+  function bedAt(x) {
+    const at = new T.Vector3(x, 0, silver.z);
+    const d = at.clone().sub(eye).normalize();
+    assert.ok(x + (coping.top * d.x) / d.y < westBank + poolWidth);
+    d.x /= waterIndex;
+    d.y = -Math.sqrt(1 - d.x ** 2);
+    return { point: at.addScaledVector(d, -depth / d.y), d };
+  }
+  const direct = bedAt(-3.571);
+  const { point, d } = bedAt(-2.093);
+  assert.ok(Math.abs(point.x - silver.x) < silver.half);
+  d.reflect(new T.Vector3(-Math.sin(silver.tilt), Math.cos(silver.tilt), 0));
+  assert.ok(Math.acos(d.y) > critical);
+  point.addScaledVector(d, depth / d.y);
+  d.y *= -1;
+  point.addScaledVector(d, -depth / d.y);
+  assert.ok(point.distanceTo(direct.point) < 0.001);
+  assert.ok(Math.abs(point.x - intake.x) < 0.001);
+});
+
 test('an incident ray at the least favourable visible wavelength remains inside at rest', () => {
   const facet = new T.Vector3(-Math.sin(silver.tilt), Math.cos(silver.tilt), 0);
   assert.deepEqual(bands, [630, 550, 460].map(indexOfWater));

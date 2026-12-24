@@ -72,12 +72,7 @@ void main(){
     if(s.id==2){
       irradiance=floorHit?bedResponse(s.at.xz):bankResponse(s.at,s.inward,s.depth);
     }else if(floorHit||s.inward.x>0.){
-      if(s.id==0&&(disturbed||silverOpen>0.)){
-        vec2 uv=bedUV(floorHit?s.at.xz:vec2(-outerBank-s.at.y-waterDepth,s.at.z));
-        if(uv.x>.001&&uv.x<.497&&uv.y>.01&&uv.y<.99)
-          irradiance=textureLod(bed,uv,2.4).rgb;
-      }else irradiance=stillLight(s.at,floorHit,fillLevel)*sunlightAt(vec3(s.at.x,0.,s.at.z),1.);
-      irradiance*=sun*directSun;
+      irradiance=bedFlux(s.at,s.inward,fillLevel,0.,2.4)*sun*directSun;
     }
   }
   vec3 L=irradiance*reflectivity(s);

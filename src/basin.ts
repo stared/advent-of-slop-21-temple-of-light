@@ -113,32 +113,49 @@ vec3 elevation(vec2 at){
 export const bathPaths = `
 uniform float fillLevel,silverOpen;
 const vec3 facet=vec3(${-Math.sin(silver.tilt)},${Math.cos(silver.tilt)},0.);
+float coverEdge(){return ${silver.length / 2}*silverOpen;}
 float silverAt(vec2 at){
   vec2 q=at-vec2(${silver.x},${silver.z});
   return (1.-smoothstep(${silver.half - 0.003},${silver.half + 0.003},abs(q.x)))*
-    (1.-smoothstep(0.,.004,abs(q.y)-${silver.length / 2}*silverOpen))*step(.001,silverOpen);
+    (1.-smoothstep(0.,.004,abs(q.y)-coverEdge()))*step(.001,silverOpen);
 }
 const float innerBank=${bathX - poolWidth / 2};
 const float outerBank=${bathX + poolWidth / 2};
 const float wallPlane=${groundGlass.x};
 const float rimHeight=${coping.top};
-float rimClearance(vec3 at,vec2 l){
-  float x=at.x+(rimHeight-at.y)*l.x;
-  return step(innerBank,abs(x))*step(abs(x),outerBank);
-}
-// In the footprint of the shaft the two inner edges are the only
-// obstructions. Follow the ray up to the coping, including the shadow
-// cast from the east bank onto the dry side of the walkway.
-float clearsBank(vec3 at,vec2 l){
-  if(at.y>=rimHeight)return 1.;
-  float edge=at.x<0.?-innerBank:innerBank-${coping.width};
-  if(at.x>=edge+.0001)return 1.;
-  return step(at.x+(rimHeight-at.y)*l.x,edge);
-}
 // Half of the floating point atlas for each receiver. Bed coordinates
 // span 3.8 m by 5 m, including the unfolded bank, wall coordinates span 10 m by 16 m.
 vec2 bedUV(vec2 p){return (p+vec2(5.5,10.))/vec2(7.6,5.);}
 vec2 wallUV(vec2 zy){return vec2(.5,0.)+(zy+vec2(12.5,0.))/vec2(20.,16.);}
+`;
+
+// The same sky cell as at the roof. The x row of the ray transfer
+// Jacobian maps slope covariance to metres at this particular edge.
+// A pixel integrates a box in screen space, with variance 1/12 per axis.
+export const bankOptics = `
+float pixelVariance(float x){
+  vec2 d=vec2(dFdx(x),dFdy(x));
+  return dot(d,d)/12.;
+}
+float rimSpan(int i,vec2 gradient,float pixel){
+  float width=solarWidth(i,gradient);
+  return sqrt(width*width+5.*pixel);
+}
+float bankWindow(float x,float width){
+  return edgeCoverage(innerBank-x,width)*edgeCoverage(x-outerBank,width);
+}
+float rimClearance(vec3 at,vec2 l,int i,vec2 gradient,float pixel){
+  float x=at.x+(rimHeight-at.y)*l.x;
+  return bankWindow(sign(at.x)*x,rimSpan(i,gradient,pixel));
+}
+// The same edge seen from the walkway and through the air.
+float clearsBank(vec3 at,vec2 l,int i,float pixel){
+  if(at.y>=rimHeight)return 1.;
+  float edge=at.x<0.?-innerBank:innerBank-${coping.width};
+  if(at.x>=edge+.0001)return 1.;
+  float h=rimHeight-at.y;
+  return edgeCoverage(at.x+h*l.x-edge,rimSpan(i,vec2(h,0.),pixel));
+}
 `;
 
 // In flight, transport eight bundles through the moving surface in both
@@ -190,7 +207,9 @@ flat varying int band;
 varying vec4 viaSilver;
 varying vec2 landingSite;
 void main(){
-  int passId=gl_InstanceID/8;
+  // A calm surface uses the inverse path for direct sunlight. Only
+  // the three dispersed returns need a forward map in that case.
+  int passId=gl_InstanceID/8+(disturbed?0:2);
   returning=float(min(2,passId));
   band=max(0,passId-2);
   viaSilver=vec4(0.);
@@ -242,7 +261,8 @@ vec2 bundle(vec3 surfacePoint, vec3 normal, int groupId, bool reflection,float e
     int i=(5*(groupId*4+j))%32;
     vec2 l=slopes[i];
     vec2 q=surfacePoint.xz-focus-surfacePoint.y*l+15.*(l-slope);
-    float coverage=aperture(q,l,i,15.-surfacePoint.y)*rimClearance(surfacePoint,l);
+    float h=rimHeight-surfacePoint.y;
+    float coverage=aperture(q,l,i,15.-surfacePoint.y)*rimClearance(surfacePoint,l,i,vec2(h,0.),0.);
     if(coverage<=0.)continue;
     float c=max(0.,dot(normal,normalize(vec3(l.x,1.,l.y))));
     vec2 f=fresnelComponents(c,eta);
@@ -317,7 +337,7 @@ export function causticMap(uniforms: Record<string, T.IUniform>, optics: string)
   return {
     texture: target.texture,
     draw(renderer: T.WebGLRenderer) {
-      mesh.count = uniforms.silverOpen!.value > 0 ? 40 : 16;
+      mesh.count = (uniforms.disturbed!.value ? 16 : 0) + (uniforms.silverOpen!.value > 0 ? 24 : 0);
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
     },

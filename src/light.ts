@@ -8,7 +8,7 @@ import { silver } from './cistern.ts';
 import { sprayReturn } from './escapedSun.ts';
 import { patches } from './immersed.ts';
 import { diffuserLight, traveller, escapeLight } from './returnLight.ts';
-import { waterImage, waves, bathPaths } from './basin.ts';
+import { waterImage, waves, bathPaths, bankOptics } from './basin.ts';
 import { finishes } from './finishes.ts';
 import { instrument } from './heliograph.ts';
 export function vertexWithWater(water = '', kind = 12) {
@@ -81,7 +81,7 @@ ${instrument}
 ${cellOptics}
 // q is the intersection at the fixed circular stop. The translating
 // leaf is just below it. An oblique ray must clear both corners.
-float aperture(vec2 q,vec2 slant,int i,float height){
+float aperture(vec2 q,vec2 slant,int i,mat2 transfer){
   if(opening==0.)return 0.;
   float leaf=slant.y>0.?leafTop:leafBottom;
   float edge=q.y-slant.y*leaf-edgeZ;
@@ -89,12 +89,21 @@ float aperture(vec2 q,vec2 slant,int i,float height){
   float circle=r-wellRadius;
   if(eclipse.x>0.)circle=max(circle,stopCoordinate(q)-wellRadius*(1.-eclipse.x));
   if(max(circle,edge) < -.1)return 1.;
-  float bore=edgeCoverage(circle,abs(height)*solarWidth(i,q/max(.00001,r)));
-  float slide=edgeCoverage(edge,abs(height-leaf)*sqrt(5.*covariance[i].z));
+  vec2 axis=q/max(.00001,r);
+  if(eclipse.x>0.&&circle>r-wellRadius){
+    float angle=pitchAngle*round(atan(q.y,q.x+.0000001)/pitchAngle);
+    axis=vec2(cos(angle),sin(angle));
+  }
+  float bore=edgeCoverage(circle,solarWidth(i,axis*transfer));
+  float slide=edgeCoverage(edge,solarWidth(i,vec2(0.,1.)*transfer-vec2(0.,leaf)));
   return bore*slide;
+}
+float aperture(vec2 q,vec2 slant,int i,float height){
+  return aperture(q,slant,i,mat2(height));
 }
 ${waves}
 ${bathPaths}
+${bankOptics}
 // Crossing of the incident ray with the walkway plane. The reflected
 // leg crosses it farther west while the water is below the coping.
 vec3 incidentFoot(vec2 q,vec2 l){
@@ -102,13 +111,15 @@ vec3 incidentFoot(vec2 q,vec2 l){
   return vec3(q.x,0.,q.y+focus.y);
 }
 float mirror(vec2 q,vec2 slant,int i,float height){
-  if(abs(q.x)>=innerBank && abs(q.x)<outerBank){
+  if(abs(q.x)>=innerBank){
     // Specular return from an unbroken air/water interface. The west
     // caustic has its own forward transport while the water moves.
     if(fillLevel<=-waterDepth || (disturbed && q.x<0.))return 0.;
     vec2 wet=q-fillLevel*slant;
     vec3 surfacePoint=vec3(wet.x,fillLevel,wet.y+focus.y);
-    return rimClearance(surfacePoint,slant)*rimClearance(surfacePoint,-slant)
+    // Unfold the incident leg about the actual water level.
+    return rimClearance(surfacePoint,slant,i,vec2(height+rimHeight-2.*fillLevel,0.),0.)
+      *rimClearance(surfacePoint,-slant,i,vec2(height-rimHeight,0.),0.)
       *waterReflectance(inversesqrt(1.+dot(slant,slant)));
   }
   float r=length(q);
@@ -117,6 +128,7 @@ float mirror(vec2 q,vec2 slant,int i,float height){
 // Integrate the visible fraction of the Sun. Follow each sample back to
 // the correct aperture, unfolding its path across the horizontal mirror.
 float irradiance(vec3 x,vec3 normal,float s){
+  float pixel=pixelVariance(x.x-slope.x*x.y);
   bool passage=x.z>19.;
   if(!passage&&eclipse.x>.999){
     float ray=projection(x,s,1.);
@@ -142,12 +154,13 @@ float irradiance(vec3 x,vec3 normal,float s){
     vec2 l=slopes[i];
     vec2 foot=x.xz-s*x.y*l-center;
     vec2 top=foot+(l-slope)*(passage?3.6:15.);
-    if(s<0.&&abs(foot.x)>=innerBank)top-=2.*fillLevel*l;
-    float a=passage?rectCoverage(top,slitRadius,3.6-x.y,i):aperture(top,l,i,15.-s*x.y);
+    float shift=s<0.&&abs(foot.x)>=innerBank?2.*fillLevel:0.;
+    top-=shift*l;
+    float a=passage?rectCoverage(top,slitRadius,3.6-x.y,i):aperture(top,l,i,15.-s*x.y-shift);
     if(a<=0.)continue;
     a*=visible(x,i,s);
     if(s<0.)a*=mirror(foot,l,i,x.y)*visible(incidentFoot(foot,l),i,1.);
-    else if(!passage)a*=clearsBank(x,l);
+    else if(!passage)a*=clearsBank(x,l,i,pixel);
     result+=a*max(0.,dot(normal,normalize(vec3(l.x,s,l.y))));
   }
   return result/32.;
@@ -156,15 +169,15 @@ float shaft(vec3 x,float s,int i){
   if(eclipse.x>.999) return projection(x,s,0.)+(s>0.?perforations(x,0.):0.);
   vec2 q=x.xz-focus-x.y*s*slopes[i];
   vec2 top=q+15.*(slopes[i]-slope);
-  if(s<0.&&abs(q.x)>=innerBank)top-=2.*fillLevel*slopes[i];
-  float a=aperture(top,slopes[i],i,15.-s*x.y);
+  float shift=s<0.&&abs(q.x)>=innerBank?2.*fillLevel:0.;
+  float a=aperture(top-shift*slopes[i],slopes[i],i,15.-s*x.y-shift);
   if(a<.001)return 0.;
   if(s<0.){
     a*=mirror(q,slopes[i],i,x.y);
     if(a<.001||behindScreen(x,slopes[i])||(x.x<wallPlane&&q.x< -innerBank))return 0.;
     a*=visible(x,i,s);
     x=incidentFoot(q,slopes[i]);
-  }else a*=clearsBank(x,slopes[i]);
+  }else a*=clearsBank(x,slopes[i],i,0.);
   return a*visible(x,i,1.);
 }
 float fog(vec3 x){
@@ -313,29 +326,79 @@ void main(){
 
 const bedSource = `
 uniform sampler2D bed;
-// For a flat interface, follow the emergent view to the stone, then
-// trace each solar ray from that point back out through the shutter.
-// The projected density changes on a vertical receiver.
-vec3 stillLight(vec3 hit,bool floorHit,float level){
-  if(abs(hit.z-focus.y)>2.98 || abs(hit.x)>3.30)return vec3(0.);
+// The same transfer from stone to coping and roof, dry or submerged.
+// Snell in slope coordinates gives l_water = l * eta/sqrt(1+k*l.l).
+// Differentiate that map before propagating the angular footprint.
+float waterScale(vec2 l){
+  return etaWater*inversesqrt(1.+(1.-etaWater*etaWater)*dot(l,l));
+}
+mat2 submergedSpread(vec2 l,float h,float scale){
+  float k=1.-etaWater*etaWater;
+  return h*scale*(mat2(1.)-k/(1.+k*dot(l,l))*outerProduct(l,l));
+}
+vec3 stoneSun(vec3 hit,vec3 normal,float level,bool wet,float pixel){
+  if(abs(hit.z-focus.y)>2.98 || abs(hit.x)>3.30 || opening<=0.)return vec3(0.);
+  float h=wet?level-hit.y:0.;
+  float y=hit.y+h;
   vec3 energy=vec3(0.);
   for(int i=0;i<32;i++){
     vec2 l=slopes[i];
-    vec3 incoming=normalize(vec3(l.x,1.,l.y));
-    vec3 up=-refract(-incoming,vec3(0.,1.,0.),etaWater);
-    float dist=(level-hit.y)/up.y;
-    vec3 at=hit+up*dist;
-    if(abs(at.x)<innerBank||abs(at.x)>outerBank||rimClearance(at,l)<.5)continue;
-    vec2 top=at.xz-focus-level*l+15.*(l-slope);
-    float visibleSun=aperture(top,l,i,15.-level);
-    if(visibleSun<=0.)continue;
-    float density=floorHit?1.:up.x/up.y;
-    float flux=density*incoming.y*(1.-waterReflectance(incoming.y));
-    energy+=visibleSun*visible(at,i,1.)*flux*exp(-absorption*dist);
+    float scale=wet?waterScale(l):1.;
+    vec3 up=vec3(l.x*scale,1.,l.y*scale);
+    vec3 at=hit+h*up;
+    mat2 spread=submergedSpread(l,h,scale);
+    vec2 gradient=spread[0]+vec2(rimHeight-y,0.);
+    float exposed=rimClearance(at,l,i,gradient,pixel);
+    if(exposed<=0.)continue;
+    vec2 top=at.xz-focus-y*l+15.*(l-slope);
+    exposed*=aperture(top,l,i,spread+mat2(15.-y));
+    if(exposed<=0.)continue;
+    float cosine=inversesqrt(1.+dot(l,l));
+    float flux=cosine*max(0.,dot(normal,up))*exposed*visible(at,i,1.);
+    if(wet)flux*=1.-waterReflectance(cosine);
+    energy+=flux*exp(-absorption*(h*length(up)));
   }
   return energy/32.;
 }
-
+// During the return visit each bore selects a small part of the sky.
+// Solve the refracted intercept with that bore, including its finite size.
+vec3 boreSun(vec3 hit,vec3 normal,float level,float pixel){
+  float h=level-hit.y;
+  vec2 rel=hit.xz-focus-level*slope;
+  vec2 hole=holeCentre(rel+h*waterScale(slope)*slope);
+  vec2 offset=hole+focus+15.*slope-hit.xz;
+  vec2 l=slope;
+  for(int i=0;i<3;i++) l=offset/(15.-level+h*waterScale(l));
+  float scale=waterScale(l);
+  vec3 up=vec3(l.x*scale,1.,l.y*scale);
+  vec3 at=hit+h*up;
+  mat2 spread=submergedSpread(l,h,scale);
+  vec2 gradient=(spread[0]+vec2(rimHeight-level,0.))*inverse(spread+mat2(15.-level));
+  // A uniform circular bore of radius r has variance r²/4 on either axis.
+  float width=sqrt(5.*(.25*bore*bore*dot(gradient,gradient)+pixel));
+  float exposed=bankWindow(sign(at.x)*(at.x+(rimHeight-level)*l.x),width);
+  float c=inversesqrt(1.+dot(l,l));
+  return exposed*perforations(at,.005)*c*max(0.,dot(normal,up))*
+    (1.-waterReflectance(c))*exp(-absorption*(h*length(up)));
+}
+// The atlas holds the dispersed return plus the direct caustic only
+// when waves fold the beam. A stationary insert cannot change how the
+// direct shadow is sampled. All three views of the bed use this sum.
+vec3 bedFlux(vec3 hit,vec3 normal,float level,float pixel,float lod){
+  if(normal.y<=0.&&normal.x<=0.)return vec3(0.);
+  vec3 flux=vec3(0.);
+  vec3 entry=vec3(hit.xz+(level-hit.y)*waterScale(slope)*slope,level).xzy;
+  if(eclipse.z>0.)return boreSun(hit,normal,level,pixel)*sunlightAt(entry,1.);
+  if(opening<=0.)return flux;
+  if(hit.x>0.||!disturbed)
+    flux=stoneSun(hit,normal,level,true,pixel)*sunlightAt(entry,1.);
+  if(hit.x<0.&&(disturbed||silverOpen>0.)){
+    vec2 uv=bedUV(normal.y>0.?hit.xz:vec2(-outerBank-hit.y-waterDepth,hit.z));
+    if(uv.x>.001&&uv.x<.497&&uv.y>.01&&uv.y<.99)
+      flux+=textureLod(bed,uv,lod).rgb;
+  }
+  return flux;
+}
 `;
 export const solarBed = optics + bedSource;
 export const fragmentShader =
@@ -386,18 +449,39 @@ vec3 lining(vec2 uv, bool floorHit){
   float hole=mix(1.-smoothstep(.2-aa,.201+aa,radius),.126,smoothstep(.12,.48,aa));
   return vec3(.128,.126,.118)*(.48+.52*joint)*(1.+pores)*(floorHit?1.-.94*hole:.82);
 }
+// The same hardware is visible before filling, through the water
+// and in the tilted mirror. The split cover slides under the bed.
+vec3 glassBank(vec3 base,vec3 light,vec2 xz,float size){
+  if(xz.x>0.||xz.y>0.)return strands(base,xz,light,size);
+  vec2 q=xz-vec2(${silver.x},${silver.z});
+  float blur=clamp(.5*size,.0002,.035);
+  vec2 gap=abs(q)-vec2(${silver.half},${silver.length / 2});
+  float border=max(gap.x,gap.y);
+  if(border<.035+blur){
+    float seat=1.-smoothstep(.035-blur,.035+blur,border);
+    float cover=1.-smoothstep(-blur,blur,border);
+    float seam=abs(q.y)-coverEdge();
+    float lip=1.-smoothstep(.009-blur,.009+blur,seam);
+    vec3 plate=mix(vec3(.124,.118,.10),vec3(.039,.032,.024),lip);
+    vec3 frame=vec3(.054,.046,.033);
+    return mix(base,light*mix(frame,plate,cover),seat);
+  }
+  if(entrancePort(xz)==0.)return strands(base,xz,light,size);
+  // A 13 x 32 array of small receivers. Average the mullions over
+  // a pixel as the sampling grid becomes coarser than their pitch.
+  vec2 pitch=windowSize/vec2(13.,32.);
+  vec2 edge=abs(fract((xz-windowCentre+.5*windowSize)/pitch)-.5);
+  vec2 w=clamp(.5*size/pitch,.0001,.5);
+  vec2 clear=1.-clamp((edge+w-.462)/(2.*w),0.,1.)
+    +max(vec2(0.),(edge+w-.538)/(2.*w));
+  vec3 ceramic=vec3(.098,.122,.128)*(.26+.74*clear.x*clear.y);
+  return light*ceramic;
+}
 vec3 dryFace(vec3 hit,vec3 normal,vec3 indirect){
   bool bottom=normal.y>.5;
   vec2 uv=bottom?hit.xz:vec2(abs(normal.x)>.5?hit.z:hit.x,hit.y);
-  float power=0.;
-  if(hit.z<0.&&abs(hit.z-focus.y)<3.&&opening>0.){
-    for(int i=0;i<32;i++){
-      vec2 l=slopes[i];
-      vec3 dir=normalize(vec3(l.x,1.,l.y));
-      vec2 top=hit.xz-hit.y*l-focus+15.*(l-slope);
-      power+=max(0.,dot(dir,normal))*rimClearance(hit,l)*aperture(top,l,i,15.-hit.y)*visible(hit,i,1.);
-    }
-  }
+  float pixel=pixelVariance(hit.x-hit.y*slope.x);
+  float power=stoneSun(hit,normal,hit.y,false,pixel).x;
   // Capillary wetting darkens porous stone just above the waterline.
   float wet=bottom||fillLevel<=-waterDepth?0.:1.-smoothstep(.012,.036,hit.y-fillLevel+.01*noise(uv*31.));
   vec3 material=lining(uv,bottom);
@@ -412,8 +496,8 @@ vec3 dryFace(vec3 hit,vec3 normal,vec3 indirect){
     fill+=emerging(hit,normal,true);
     return material*(1.-.39*wet)*fill;
   }
-  vec3 light=.54*indirect+sun*directSun*power*sunlightAt(vec3(hit.x,0.,hit.z),1.)/32.;
-  if(bottom)return strands(material*light,hit.xz,light,length(fwidth(hit.xz)));
+  vec3 light=.54*indirect+sun*directSun*power*sunlightAt(vec3(hit.x,0.,hit.z),1.);
+  if(bottom)return glassBank(material*light,light,hit.xz,length(fwidth(hit.xz)));
   return material*(1.-.39*wet)*light;
 }
 uniform highp samplerCube aboveBath;
@@ -430,31 +514,13 @@ vec3 exterior(vec3 surfacePoint,vec3 direction,vec3 fill){
   vec3 hit=surfacePoint+direction*min(t.x,min(t.y,t.z));
   return textureLod(aboveBath,hit-silverEye,.6).rgb;
 }
-vec3 glassBank(vec3 base,vec3 light,vec2 xz,float size){
-  float port=entrancePort(xz);
-  if(port==0.)return strands(base,xz,light,size);
-  // A 13 x 32 array of small receivers. Average the mullions over
-  // a pixel as the sampling grid becomes coarser than their pitch.
-  vec2 pitch=windowSize/vec2(13.,32.);
-  vec2 edge=abs(fract((xz-windowCentre)/pitch+.5)-.5);
-  vec2 w=clamp(.5*size/pitch,.0001,.5);
-  vec2 clear=1.-clamp((edge+w-.462)/(2.*w),0.,1.)
-    +max(vec2(0.),(edge+w-.538)/(2.*w));
-  vec3 ceramic=vec3(.098,.122,.128)*(.26+.74*clear.x*clear.y);
-  return light*ceramic;
-}
 vec3 wetStone(vec3 hit,vec3 inward,vec3 ambient,float footprint){
   bool onBed=inward.y>.5;
   vec2 uv=onBed?hit.xz:vec2(abs(inward.x)>.5?hit.z:hit.x,hit.y);
   vec3 light=ambient*(onBed?.75:.43);
   if(opening>0.){
     light+=textureLod(indirectBed,patchUV(0,hit,inward,waterDepth),0.).rgb;
-    if(onBed || inward.x>.5){
-      vec2 location=onBed?hit.xz:vec2(-outerBank-hit.y-waterDepth,hit.z);
-      vec2 address=bedUV(location);
-      if(address.x>.005&&address.x<.49&&address.y>.01&&address.y<.99)
-        light+=sun*directSun*textureLod(bed,address,clamp(log2(1.+footprint*104.),.3,2.4)).rgb;
-    }
+    light+=sun*directSun*bedFlux(hit,inward,fillLevel,0.,clamp(log2(1.+footprint*104.),.3,2.4));
   }
   vec3 L=lining(uv,onBed)*light;
   return onBed?glassBank(L,light,hit.xz,footprint):L;
@@ -547,24 +613,10 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
     }
     return etaWater*etaWater*(L*attenuation+(1.-attenuation)*vec3(.042,.083,.086)*indirect);
   }
-  if(r.y<0.&&(opening>0.||eclipse.z>0.)&&(floorHit||west)){
-    vec3 flux=vec3(0.);
-    if(eclipse.z>0.){
-      // Each bore lights only its own tiny patch on the pool.
-      vec3 up=-refract(-toSun,vec3(0.,1.,0.),etaWater);
-      float t=-hit.y/up.y;
-      vec3 a=hit+t*up;
-      if(abs(a.x)>=innerBank&&abs(a.x)<=outerBank)
-        flux=irradiance(a,vec3(0.,1.,0.),1.)*exp(-absorption*t)*rimClearance(a,slope)
-          *(floorHit?1.:up.x/up.y)*(1.-waterReflectance(toSun.y));
-    }else if((disturbed||silverOpen>0.)&&r.x<0.){
-      vec2 at=bedUV(floorHit?hit.xz:vec2(-outerBank-hit.y-waterDepth,hit.z));
-      if(opening>0.&&at.x>.005&&at.x<.49&&at.y>.01&&at.y<.99)
-        flux=textureLod(bed,at,clamp(log2(1.+length(fwidth(hit.xz))*104.),.3,2.4)).rgb;
-    }else flux=stillLight(hit,floorHit,wave);
-
-    if(eclipse.z>0.||r.x>0.||(!disturbed&&silverOpen<=0.))flux*=sunlightAt(vec3(r.x,wave,r.y),1.);
-    light+=sun*directSun*flux;
+  float pixel=pixelVariance(hit.x-hit.y*slope.x*waterScale(slope));
+  if(r.y<0.&&(floorHit||west)){
+    float lod=clamp(log2(1.+length(fwidth(hit.xz))*104.),.3,2.4);
+    light+=sun*directSun*bedFlux(hit,inward,fillLevel,pixel,lod);
   }
   light+=exchanged;
   if(floorHit&&r.x<0.&&r.y<0.){

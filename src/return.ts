@@ -13,6 +13,7 @@ import {
 import { poolMesh } from './basin.ts';
 import { axisZ, fold, bend, facePoint, foldNormal, stop } from './crossing.ts';
 import * as T from 'three';
+import { courtWall } from './courtPlan.ts';
 import { Mason } from './vault.ts';
 import { bridgeX, entryZ, exitZ, stairX, homePlate, chamfer, returnPools, thresholds } from './route.ts';
 import { roof, eastWall } from './grating.ts';
@@ -160,28 +161,34 @@ function hallEnds(m: Mason, f: Mason, home: Mason, pavingHome: Mason) {
     const neck = north ? -74.4 : -12;
     const length = north ? 2.8 : 8;
     f.slab(bridgeX, neck, 4.4, length);
-    m.box(bridgeX, 4.15, neck, 4.4, 0.3, length, dark);
-    m.box(29.68, 2, neck, 0.24, 4, length, dark);
+    // Clip the lining against the vault walls and lintels.
+    // Only the paving runs through the full depth of each opening.
+    const start = north ? -75.8 : wall + 0.44;
+    const end = north ? wall - 0.44 : courtWall.back;
+    m.box(bridgeX, 4.15, (start + end) / 2, 4.4, 0.3, end - start, dark);
+    m.box(29.68, 2, (start + end) / 2, 0.24, 4, end - start, dark);
     if (north) {
       f.slab(22.6, portal, 23.2, 4.4);
       m.box(22.6, 4.15, portal, 23.2, 0.3, 4.4, dark);
       m.box(22.6, 2, portal - 2.32, 23.2, 4, 0.24, slate);
       m.box(20.4, 2, portal + 2.32, 18.8, 4, 0.24, slate);
-      m.box(34.32, 2, -76.6, 0.24, 4, 7.2, stone);
+      m.box(34.32, 2, (-80.2 + end) / 2, 0.24, 4, end + 80.2, stone);
     } else {
-      m.box(34.32, 2, neck, 0.24, 4, length, stone);
+      m.box(34.32, 2, (start + end) / 2, 0.24, 4, end - start, stone);
       pavingHome.slab(20.6, exitZ, 11.2, 4.4);
       pavingHome.slab(stairX, -8.4, 4.4, 0.8);
-      home.box(20.6, 4.15, exitZ, 11.2, 0.3, 4.4, dark);
-      home.box(stairX, 4.15, -8.4, 4.4, 0.3, 0.8, dark);
-      home.box(20.6, 2, exitZ - 2.32, 11.2, 4, 0.24, slate);
-      home.box(18.4, 2, exitZ + 2.32, 6.8, 4, 0.24, slate);
-      home.box(26.32, 2, -10.6, 0.24, 4, 5.2, stone);
-      home.box(21.68, 2, -8.4, 0.24, 4, 0.8, stone);
+      home.box(20.7, 4.15, exitZ, 11, 0.3, 4.4, dark);
+      home.box(stairX, 4.15, (end - 8.8) / 2, 4.4, 0.3, end + 8.8, dark);
+      // The inner end belongs to the hall up to x=15.2. At the bend
+      // the short reveal owns the corner, including the end of the run.
+      home.box(20.7, 2, exitZ - 2.32, 11, 4, 0.24, slate);
+      home.box(18.38, 2, exitZ + 2.32, 6.36, 4, 0.24, slate);
+      home.box(26.32, 2, (end - 13.2) / 2, 0.24, 4, end + 13.2, stone);
+      home.box(21.68, 2, (end - 8.8) / 2, 0.24, 4, end + 8.8, stone);
     }
     for (const s of [-1, 1]) {
       const x = bridgeX + s * 2.28;
-      m.box(x, 2, wall, 0.16, 4, 0.29, bronze, metal);
+      m.box(x - s * 0.012, 2, wall, 0.16, 4, 0.29, bronze, metal);
       m.box(x - s * 0.09, 0.13, neck, 0.13, 0.26, length, dark);
       m.box(x - s * 0.09, 0.27, neck, 0.12, 0.02, length, bronze, metal);
       for (let j = 0; north && j < 7; j++) {

@@ -105,7 +105,7 @@ export function build(mat: T.Material) {
   ring(well.x, well.y - 0.004, well.z, well.radius + 0.096, 0.09, bronze, 1, true);
   // A low service passage, sunk through the thick south wall.
   box(0, 9.3, 19.5, 30, 11.4, 1);
-  box(0, 3.8, 29, 5.6, 0.4, 20, basalt, 7);
+  box(0, 3.8, 29.5, 5.6, 0.4, 19, basalt, 7);
   box(0, 1.8, 39, 5.6, 3.6, 0.35, basalt);
   for (const s of [-1, 1]) {
     box(s * 8.46, 1.8, 19.5, 13.08, 3.6, 1);
@@ -140,7 +140,7 @@ export function build(mat: T.Material) {
       box(15.1, 9.5, 0, 0.2, 11, 38);
       box(15.1, 2, -16.1, 0.2, 4, 5.8);
       box(15.1, 2, 5.1, 0.2, 4, 27.8);
-      for (const end of [-1, 1]) box(14.98, 2, -11 + end * 2.235, 0.06, 4, 0.07, bronze, 1);
+      for (const end of [-1, 1]) box(14.98, 2, -11 + end * 2.225, 0.06, 4, 0.07, bronze, 1);
     }
     for (const z of [-16, 9, 13, 17]) {
       if (s < 0 && z === -16) continue;

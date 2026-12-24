@@ -140,13 +140,16 @@ function projector(m: Mason) {
 function rainVault(m: Mason, f: Mason) {
   // A low throat cuts the north wall. The far end carries the projector.
   f.slab(0, -22.5, 4.4, 7);
+  // The hall and the projector wall already line the two ends.
+  const centre = (-25.88 - 19.2) / 2,
+    length = 25.88 - 19.2;
   for (const s of [-1, 1]) {
-    m.box(s * 2.35, 2, -22.5, 0.3, 4, 7, concrete);
+    m.box(s * 2.35, 2, centre, 0.3, 4, length, concrete);
     m.box(s * 2.15, 0.16, -22.5, 0.11, 0.32, 7, dark);
     m.box(s * 2.09, 0.32, -22.5, 0.045, 0.02, 7, bronze, metal);
     m.box(s * 7.42, 2, -25.94, 10.44, 4, 0.12, concrete);
   }
-  m.box(0, 4.15, -22.51, 4.4, 0.3, 6.98, dark);
+  m.box(0, 4.15, centre, 4.4, 0.3, length, dark);
   m.box(0, 11.02, -25.94, 25, 14.04, 0.12, concrete);
   projector(m);
   m.tread(thresholds.projector);

@@ -3,7 +3,7 @@ import { cassette } from './cassette.ts';
 import { horizon, belt, polish, roof, roofY } from './horizon.ts';
 import { cavity, indirectCourt } from './courtLight.ts';
 import { Mason } from './vault.ts';
-import { court, well, tracks } from './courtPlan.ts';
+import { court, courtWall, well, tracks } from './courtPlan.ts';
 import { coincidences } from './coincidences.ts';
 import { imageRadius, colour, pump, waistMetres, divergence } from './pairs.ts';
 import { projection, lamps } from './projectors.ts';
@@ -31,19 +31,21 @@ export function structure(material: T.Material, glazing: T.Material = material) 
   // The conical underside surrounds a continuous matte receiving
   // surface. Two projection axes clear the last annular lip.
   const top = height + 0.4;
+  const mid = (courtWall.face + courtWall.back) / 2;
+  const thickness = courtWall.face - courtWall.back;
   for (const [a, b] of [
     [20, 21.8],
     [26.2, 29.8],
     [34.2, 44],
   ] as const)
-    m.box((a + b) / 2, 2, -8.15, b - a, 4, 0.3, wall);
-  m.box(x, (top + 4) / 2, -8.15, 24, top - 4, 0.3, wall);
-  for (const side of [-1, 1]) {
-    m.box(x + side * 12.15, top / 2, -2, 0.3, top, 12, wall);
-    for (const door of [24, 32]) {
-      m.box(door + side * 2.235, 2, -7.98, 0.07, 4, 0.08, brass, 1);
-      m.box(door, 4.07, -8, 4.55, 0.14, 0.12, dark);
-    }
+    m.box((a + b) / 2, 2, mid, b - a, 4, thickness, wall);
+  m.box(x, (top + 4) / 2, mid, 24, top - 4, thickness, wall);
+  for (const side of [-1, 1]) m.box(x + side * 12.15, top / 2, -2, 0.3, top, 12, wall);
+  for (const door of [24, 32]) {
+    // The trim sits proud of the jamb. Its inside edge must not
+    // share a plane with either stone face, even at grazing angles.
+    for (const side of [-1, 1]) m.box(door + side * 2.225, 2, -7.98, 0.07, 4, 0.08, brass, 1);
+    m.box(door, 4.06, -8, 4.55, 0.14, 0.12, dark);
   }
   horizon(m, sides);
   m.add(
