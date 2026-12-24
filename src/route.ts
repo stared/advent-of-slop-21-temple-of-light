@@ -174,7 +174,31 @@ export function blockedReturn(x: number, z: number, opening: number, contact?: C
   return returnPools.some((pool) => inPool(x, z, pool));
 }
 
-export const northGate = () => gate((x, z) => z <= -15.1 && z >= -18.98 && Math.abs(x) < 2.1);
+// The projector tread doubles as the inside release. Anyone coming
+// via the roof gallery must be able to leave by the original gate.
+export const northGate = () =>
+  gate((x, z) => (z <= -15.1 && z >= -18.98 && Math.abs(x) < 2.1) || crosses(x, z, thresholds.projector));
+
+// The north door occludes one sight line only. It says nothing about
+// the two other entrances, or the view from within the water vaults.
+export function seesVaults(
+  z: number,
+  inGallery: boolean,
+  throughSide: boolean,
+  gap: number,
+  facesDoor: boolean,
+) {
+  if (inGallery) return z < -72 || throughSide;
+  return z < -18.5 || (gap > 0 && facesDoor);
+}
+export function supplyRain(x: number, z: number, gap: number, sideRequested: boolean) {
+  return (
+    sideRequested ||
+    (gap > 0.32 && z <= -19 && z >= -26 && Math.abs(x) < 2.1) ||
+    crosses(Math.abs(x), z, thresholds.jets) ||
+    crosses(x, z, thresholds.projector)
+  );
+}
 export const eastGate = () => gate((x, z) => crosses(x, z, thresholds.return));
 export function inMirrorRoom(x: number, z: number) {
   return z <= -50.32 && z >= -63.68 ? x < -11.62 : x < -12.02 && z < -40;

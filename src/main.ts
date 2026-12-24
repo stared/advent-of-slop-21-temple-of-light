@@ -30,6 +30,7 @@ import {
   returnJourney,
   blockedNorth,
   northGate,
+  seesVaults,
   eastGate,
   exitZ,
   inReturn,
@@ -410,10 +411,13 @@ function draw(dt: number) {
         ? frustum.intersectsBox(sideExit)
         : true);
   const through = atPassage && uniforms.lift.value > 0;
-  const northVisible =
-    northGap > 0 &&
-    (!outside || pos.z < -72 || through) &&
-    (pos.z < -18.5 || atGlass || frustum.intersectsBox(firstGate));
+  const northVisible = seesVaults(
+    pos.z,
+    outside,
+    through,
+    northGap,
+    atGlass || frustum.intersectsBox(firstGate),
+  );
   const atTunnel = !atMirror && pos.z < -48 && (pos.z < -63.55 || frustum.intersectsBox(tunnelMouth));
   west.group.visible = false;
   east.group.visible = false;
@@ -613,7 +617,7 @@ function arrive(dt: number) {
   if (side.release) sound?.east(false);
   if (side.settle) sound?.east(true);
   west.advance(dt, pos.x, pos.z);
-  wing.advance(dt, northGap);
+  wing.advance(dt, northGap, cross.open);
   observatory.setOpening(eastGap);
   if (travel.release) sound?.north(false);
   if (travel.settle) sound?.north(true);

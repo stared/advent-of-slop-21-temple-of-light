@@ -18,7 +18,7 @@ import { sunlight } from '../src/eclipse.ts';
 import { roof, incidence } from '../src/grating.ts';
 import { angleMirrors, cloister } from '../src/return.ts';
 import { vaults } from '../src/vault.ts';
-import { blockedNorth } from '../src/route.ts';
+import { blockedNorth, northGate, seesVaults, supplyRain } from '../src/route.ts';
 import { sheet } from '../src/scan.ts';
 import {
   bins,
@@ -240,4 +240,31 @@ test('the return to the original tread restores the projector and leaves a way b
   }
   assert.ok(wet().lift > 5);
   assert.ok(move(10, 14.45, axisZ(14.45), true).lift > 5);
+});
+
+test('the side shutter and the far aisle work on a first visit with the original door closed', () => {
+  const door = northGate(),
+    cross = reveal();
+  assert.ok(!seesVaults(4, true, false, 0, true));
+  assert.ok(!seesVaults(-10, false, false, 0, true));
+  const open = cross(6, 18, axisZ(18));
+  assert.ok(open.lift > 4);
+  assert.ok(supplyRain(18, axisZ(18), 0, open.open));
+  for (const [x, z] of [
+    [18, axisZ(18)],
+    [14, axisZ(14)],
+    [9, -45],
+    [0, -45],
+    [0, -27],
+  ]) {
+    assert.ok(seesVaults(z, x > 14.53, open.lift > 0, 0, false));
+    assert.equal(door(1, x, z).gap, 0);
+  }
+  assert.ok(seesVaults(-77, true, false, 0, false));
+  assert.ok(seesVaults(-56, false, false, 0, false));
+  for (const x of [8.8, -8.8]) assert.ok(supplyRain(x, -48.35, 0, false));
+  assert.ok(!supplyRain(0, -62, 0, false));
+  assert.ok(!supplyRain(20, -25, 0, false));
+  assert.ok(door(0.1, 0, -24.9).release);
+  assert.ok(!blockedNorth(0, -19.33, door(4, 0, -21).gap));
 });

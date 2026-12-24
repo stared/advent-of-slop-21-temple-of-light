@@ -10,7 +10,7 @@ import { waterCurtain, rainOptics } from './rain.ts';
 import { schedule, sinceCut, transmitted } from './jet.ts';
 import { guides, goldLight } from './guides.ts';
 import { scanner, rainSequence } from './scan.ts';
-import { thresholds, crosses, atJetTread } from './route.ts';
+import { thresholds, crosses, atJetTread, supplyRain } from './route.ts';
 import { vaults } from './vault.ts';
 
 const surfaceShader =
@@ -284,13 +284,13 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   function restartScan() {
     time = runRain(0, false, true, true).time;
   }
-  function advance(dt: number, northGap: number) {
+  function advance(dt: number, northGap: number, sideRequested: boolean) {
     const visitor = person.position;
     const z = visitor.z;
     if (local.pipes.value < 0 && atJetTread(visitor.x, z)) local.pipes.value = 0;
     if (local.pipes.value >= 0) local.pipes.value += dt;
     local.gateWidth.value = northGap;
-    const inside = northGap > 0.32 && z <= -19 && z >= -26 && Math.abs(visitor.x) < 2.1;
+    const inside = supplyRain(visitor.x, z, northGap, sideRequested);
     const state = runRain(dt, inside, crosses(visitor.x, z, thresholds.projector));
     flow.value = state.flow;
     time = state.time;
