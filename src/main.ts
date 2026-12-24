@@ -1,11 +1,14 @@
 import { darkRoom } from './obscura.ts';
 import { inWestPassage } from './westPlan.ts';
-import { supply } from './cistern.ts';
+import { supply, tideValve, drawStone, silver as insert } from './cistern.ts';
+import { waveTransfer } from './opalWake.ts';
+import { escapedSun } from './escapedSun.ts';
+import { returnLight } from './returnLight.ts';
 import { depthFirst } from './occlusion.ts';
 import { detectorVault } from './court.ts';
 import { ground } from './courtPlan.ts';
 import { sheet } from './scan.ts';
-import { depth, paddle, wavemaker } from './wake.ts';
+import { depth, paddle, southPaddle, returnBasin, sunBasin, waveAtlas, wavemaker } from './wake.ts';
 import { well, segment, closedEdge } from './oculus.ts';
 import { angleMirrors } from './return.ts';
 import { visitor } from './visitor.ts';
@@ -14,7 +17,8 @@ import { delayTable, panelX, frontExtent, panelRelay } from './polariscope.ts';
 import { mirrorCamera, reflectPatch, floorRows, reflectedRegion } from './mirror.ts';
 import { rainbow } from './bow.ts';
 import { foldedFootprint, foldNormal, bend, reveal, facePoint, fold, axisZ } from './crossing.ts';
-import { causticMap, bedBounce } from './basin.ts';
+import { causticMap } from './basin.ts';
+import { immersed } from './immersed.ts';
 import { vision } from './vision.ts';
 import { circulation } from './air.ts';
 import { solarShadows } from './sun.ts';
@@ -86,14 +90,38 @@ grain.generateMipmaps = true;
 grain.needsUpdate = true;
 const air = circulation();
 const highAir = circulation(true);
-const pool = wavemaker();
+const waves = waveAtlas();
+const filtered = renderer.extensions.has('OES_texture_float_linear');
+if (filtered) waves.minFilter = waves.magFilter = T.LinearFilter;
+const pool = wavemaker(sunBasin, waves, 0);
+const reservoir = wavemaker(returnBasin, waves, 1);
+const silverMap = new T.WebGLCubeRenderTarget(256, {
+  type: T.HalfFloatType,
+  generateMipmaps: true,
+  minFilter: T.LinearMipmapLinearFilter,
+});
+const silverEye = new T.CubeCamera(0.025, 90, silverMap);
+silverEye.position.set(insert.x, 0.02, insert.z);
+const silverBounds = new T.Box3(
+  new T.Vector3(insert.x - 1.24, -0.08, insert.z - insert.length / 2 - 0.94),
+  new T.Vector3(insert.x + 1.24, 0.08, insert.z + insert.length / 2 + 0.94),
+);
 const fill = supply();
+const tide = tideValve();
+let solarRequest = false;
 const footprint = foldedFootprint(sunlight, sheet.z);
 const uniforms = {
   footprint: { value: new T.Vector4(0, 0, sheet.z, 0) },
-  wake: { value: pool.texture },
+  wake: { value: waves },
+  filtered: { value: filtered },
+  aboveBath: { value: null as T.CubeTexture | null },
+  southLevel: { value: 0 },
+  ripple: { value: false },
   waterLevel: { value: 0 },
   fillLevel: { value: -depth },
+  waterHeight: { value: 0 },
+  lightProfile: { value: null as T.Texture | null },
+  redistributed: { value: null as T.Texture | null },
   silverOpen: { value: 0 },
   disturbed: { value: false },
   delay: { value: delayTable() },
@@ -132,7 +160,9 @@ const uniforms = {
   eye: { value: camera.position },
 };
 const bath = causticMap(uniforms, optics);
-const diffuse = bedBounce(uniforms, solarBed);
+const conduit = returnLight(uniforms, optics);
+const deflect = waveTransfer(uniforms);
+const diffuse = immersed(uniforms, solarBed);
 const waterPlane = new T.Vector3();
 const mat = new T.ShaderMaterial({ vertexShader: hallVertex, fragmentShader, uniforms });
 const {
@@ -142,7 +172,9 @@ const {
   setSlide,
   setStop,
   plunger,
+  southPlunger,
   keyStone,
+  returnValve,
   floor,
   wall,
   doors,
@@ -150,6 +182,14 @@ const {
   eastDoors,
 } = build(mat);
 const { person, place } = visitor(mat);
+const spill = escapedSun(
+  uniforms,
+  optics,
+  architecture.children[0] as T.Mesh,
+  plunger,
+  person,
+  conduit.profile,
+);
 let legAngle = 0;
 const lanterns = lanternShadows(person);
 uniforms.lanternDepth.value = lanterns.depth;
@@ -362,10 +402,16 @@ function reflections(eye: T.PerspectiveCamera, foldVisible: boolean) {
   }
 }
 let poseLeg = 0;
+let columnVersion = -1,
+  silverDirty = true;
 let bedDirty = true,
+  eastDirty = true,
+  returnDirty = true,
   bedShadow = false,
   lastSilver = -1,
   lastOpening = -1,
+  lastHeight = -1,
+  afterWave = false,
   lastLevel = -1;
 const shadowPose = new T.Vector4(Infinity);
 const pose = new T.Vector4();
@@ -433,8 +479,10 @@ function draw(dt: number) {
   dust.visible = architecture.visible = floor.visible = wall.visible = false;
   person.visible = true;
   if (!pose.equals(shadowPose) || poseLeg !== legAngle) {
+    silverDirty = true;
     // Redraw both when the shadow changes and when it leaves the bed.
     const casts = Math.abs(pos.z + 7.5) < 3.9 && pos.x > -4 && pos.x < 5;
+    eastDirty ||= bedShadow || casts;
     bedDirty ||= bedShadow || casts;
     bedShadow = casts;
     const reset = !Number.isFinite(shadowPose.x);
@@ -453,12 +501,27 @@ function draw(dt: number) {
   }
   uniforms.disturbed.value = pool.active;
   uniforms.waterLevel.value = pool.mean;
+  uniforms.ripple.value = reservoir.active;
+  uniforms.southLevel.value = reservoir.mean;
+  if (reservoir.active && (entranceVisible || chamber.exposed.value)) reservoir.update();
   if (pool.active && (entranceVisible || chamber.exposed.value)) pool.update();
   const silver = uniforms.silverOpen.value,
     opening = uniforms.opening.value;
   const level = uniforms.fillLevel.value;
-  bedDirty ||= pool.active || silver !== lastSilver || opening !== lastOpening || level !== lastLevel;
-  if (bedDirty && level > -depth && (entranceVisible || chamber.exposed.value) && opening > 0) {
+  // Keep the receiver coupled to the changing incident column even
+  // with no movement and a stationary shadow. Each advection step
+  // publishes a new pair of optical-depth fields.
+  if (columnVersion !== air.columns.version) {
+    bedDirty = eastDirty = true;
+    silverDirty = true;
+    columnVersion = air.columns.version;
+  }
+  silverDirty ||= opening !== lastOpening || silver !== lastSilver;
+  eastDirty ||= opening !== lastOpening || level !== lastLevel;
+  bedDirty ||= pool.active || silver !== lastSilver || eastDirty;
+  const height = uniforms.waterHeight.value;
+  const refresh = bedDirty && level > -depth && (entranceVisible || chamber.exposed.value) && opening > 0;
+  if (refresh) {
     lastLevel = level;
     lastSilver = silver;
     lastOpening = opening;
@@ -468,7 +531,28 @@ function draw(dt: number) {
       bath.draw(renderer);
       uniforms.bed.value = bath.texture;
     }
-    diffuse.draw(renderer);
+  }
+  // Radiance transport is linear. The south bath only needs a new
+  // response when its own optical geometry changes. Different incident
+  // power from the first pool scales all orders by the same amount.
+  returnDirty ||= height !== lastHeight || reservoir.active || afterWave;
+  const transfer =
+    silver > 0 && opening > 0 && (entranceVisible || chamber.exposed.value) && (refresh || returnDirty);
+  if (transfer) {
+    conduit.draw(renderer, refresh, returnDirty);
+    if (pool.active) spill(renderer);
+    uniforms.lightProfile.value = conduit.texture;
+    if (reservoir.active) {
+      deflect.draw(renderer);
+      uniforms.redistributed.value = deflect.texture;
+    }
+    lastHeight = height;
+    afterWave = reservoir.active;
+  }
+  if (refresh || transfer) {
+    diffuse.draw(renderer, refresh, transfer && height > 0 && returnDirty, eastDirty);
+    if (refresh) eastDirty = false;
+    if (transfer) returnDirty = false;
     uniforms.indirectBed.value = diffuse.texture;
   }
   if (chamber.exposed.value) {
@@ -520,6 +604,19 @@ function draw(dt: number) {
                 ? wing.shader
                 : mat),
   );
+  // Radiance outside the escape cone is supplied by the submerged
+  // surfaces. Inside it, follow Snell into a live view of the room.
+  // Never bind the cube to a sampler while drawing into it.
+  if (silverDirty && silver > 0 && entranceVisible && (frustum.intersectsBox(silverBounds) || atGlass)) {
+    silverDirty = false;
+    uniforms.aboveBath.value = null;
+    uniforms.pass.value = 7;
+    wall.visible = true;
+    floor.visible = false;
+    silverEye.update(renderer, hall);
+    wall.visible = false;
+    uniforms.aboveBath.value = silverMap.texture;
+  }
   const facingWall = entranceVisible && pos.z > -18.61;
   const directDisk = facingWall && frustum.intersectsBox(wallPatch.bounds);
   if (facingWall && (directDisk || pool.active || frustum.intersectsBox(lowerDisk))) {
@@ -556,13 +653,16 @@ function draw(dt: number) {
       render(hall, floorEye, floorView);
       // The dry walk and rising free surface have distinct virtual eyes.
       // Keep the reflection of nearby stone and the visitor at the right depth.
+      // The independent valve is interlocked with the first float,
+      // so only one free surface can be partway up at a time.
+      const movingLevel = level < 0 ? level : height - depth;
       if (
         entranceVisible &&
-        level > -depth &&
-        level < 0 &&
-        mirrorCamera(camera, floorEye, waterPlane.set(0, level, 0), up)
+        movingLevel > -depth &&
+        movingLevel < 0 &&
+        mirrorCamera(camera, floorEye, waterPlane.set(0, movingLevel, 0), up)
       ) {
-        uniforms.reflectionLevel.value = level;
+        uniforms.reflectionLevel.value = movingLevel;
         render(hall, floorEye, risingView);
         uniforms.risingImage.value = risingView.texture;
         uniforms.reflectionLevel.value = 0;
@@ -660,7 +760,18 @@ function arrive(dt: number) {
   keyStone.position.y = T.MathUtils.damp(keyStone.position.y, water.latched ? -0.024 : 0, 14, dt);
   uniforms.fillLevel.value = water.height - depth;
   uniforms.silverOpen.value = water.exposed;
+  const onStone = crosses(pos.x, pos.z, thresholds.viewing);
+  const cycle = home(dt, returned, state.parked, onStone, solarRequest);
+  const current = tide(dt, pos.x, pos.z, water.exposed === 1, cycle.daylight);
+  solarRequest = current.demand;
+  uniforms.waterHeight.value = current.height;
+  returnValve.position.y = T.MathUtils.damp(returnValve.position.y, current.down ? -0.022 : 0, 14, dt);
+  if (current.click) sound?.relay(drawStone.x, drawStone.z);
   plunger.position.y = -pool.step(dt, pressed && water.height === depth);
+  const kick =
+    Math.abs(pos.x - southPaddle.x) < southPaddle.tread / 2 &&
+    Math.abs(pos.z - southPaddle.z) < southPaddle.length / 2;
+  southPlunger.position.y = -reservoir.step(dt, kick && current.height === depth, current.height);
   if (state.release) sound?.release();
   // The door runs out against a soft stop. Leave the distant release
   // audible even when a normal stride brings the two events together.
@@ -671,9 +782,7 @@ function arrive(dt: number) {
   uniforms.gate.value = doorGap;
   doors[0]!.position.x = -doorGap;
   doors[1]!.position.x = doorGap;
-  const onStone = crosses(pos.x, pos.z, thresholds.viewing);
   chamber.tread.position.y = T.MathUtils.damp(chamber.tread.position.y, onStone ? -0.009 : 0, 13, dt);
-  const cycle = home(dt, returned, state.parked, onStone);
   if (cycle.manual) sound?.relay(pos.x, pos.z);
   if (cycle.shutter) sound?.hood(false);
   if (cycle.movement) sound?.trunnion(false);
@@ -851,7 +960,16 @@ function prime() {
   // The paddle is often pressed mid-stride. Allocate the caustic atlas
   // and run its additive pass now, while the shutter is still closed.
   bath.draw(renderer);
-  diffuse.draw(renderer);
+  uniforms.bed.value = bath.texture;
+  conduit.draw(renderer, true);
+  spill(renderer);
+  uniforms.lightProfile.value = conduit.texture;
+  uniforms.waterHeight.value = depth;
+  deflect.draw(renderer);
+  uniforms.redistributed.value = deflect.texture;
+  uniforms.waterHeight.value = 0;
+  diffuse.draw(renderer, true, true);
+  uniforms.indirectBed.value = diffuse.texture;
   wing.prime(renderer);
   chamber.prime(renderer);
   east.prepare(pos.x, 0);
@@ -904,7 +1022,7 @@ canvas.addEventListener('webglcontextlost', (event) => {
 });
 canvas.addEventListener('webglcontextrestored', () => {
   displayLost = false;
-  bedDirty = true;
+  bedDirty = eastDirty = returnDirty = true;
   shadowPose.x = Infinity;
   chamber.prime(renderer);
   observatory.invalidate();
@@ -916,7 +1034,11 @@ renderer.setAnimationLoop((time) => {
   const dt = previous === undefined ? 0 : Math.min(0.1, (time - previous) * 0.001);
   previous = time;
   uniforms.seconds.value += dt;
-  uniforms.cloudBlend.value = air.update(dt, 1 + uniforms.fillLevel.value / depth);
+  uniforms.cloudBlend.value = air.update(
+    dt,
+    1 + uniforms.fillLevel.value / depth,
+    uniforms.waterHeight.value / depth,
+  );
   highAir.update(dt);
   // Keep collisions and threshold crossings precise across missed frames.
   const steps = Math.ceil(dt * 120);

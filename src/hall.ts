@@ -1,5 +1,5 @@
 import { hallMouth, obscura, fieldStop } from './westPlan.ts';
-import { valve } from './cistern.ts';
+import { valve, drawStone } from './cistern.ts';
 import { closedEdge, well } from './oculus.ts';
 import { tilt } from './sun.ts';
 import { poolMesh } from './basin.ts';
@@ -13,6 +13,8 @@ import {
   poolLength,
   paddle,
   westBank,
+  southPaddle,
+  southBank,
 } from './wake.ts';
 import { loadStep, panelX, sheetSpacing, frontExtent, backExtent } from './polariscope.ts';
 import * as T from 'three';
@@ -476,17 +478,33 @@ export function build(mat: T.Material) {
   }
   const keyStone = batch(mat);
   architecture.add(keyStone);
+  {
+    const { x, z, width: w, length: d } = drawStone;
+    box(x, 0.013, z, w, 0.026, d, iron, 1);
+    box(x, 0.026, z, w - 0.058, 0.006, d - 0.058, 0xb7af9c, 8);
+    for (const s of [-1, 1]) {
+      box(x, 0.029, z + s * (d / 2 - 0.063), w - 0.06, 0.005, 0.038, bronze, 1);
+      box(x + s * (w / 2 - 0.06), 0.029, z, 0.043, 0.005, d - 0.056, bronze, 1);
+    }
+  }
+  const returnValve = batch(mat);
+  architecture.add(returnValve);
   // One short section of the outer bank bridges the coping. A tread
   // and a narrow, partly immersed shoe travel vertically together.
-  box(paddle.x, 0.014, paddle.z, paddle.tread, 0.028, paddle.length, iron, 1);
-  box(paddle.x, 0.029, paddle.z, paddle.tread - 0.052, 0.006, paddle.length - 0.052, 0x998e78, 8);
-  box(westBank + paddle.width / 2, 0.092, paddle.z, paddle.width, 0.234, paddle.length, bronze, 1);
-  for (const z of [paddle.z - 0.54, paddle.z + 0.54]) {
-    box(westBank - 0.246, 0.119, z, 0.063, 0.186, 0.056, iron, 1);
-    box(westBank - 0.107, 0.205, z, 0.337, 0.034, 0.056, iron, 1);
+  function footplate(paddle: typeof southPaddle, westBank: number) {
+    box(paddle.x, 0.014, paddle.z, paddle.tread, 0.028, paddle.length, iron, 1);
+    box(paddle.x, 0.029, paddle.z, paddle.tread - 0.052, 0.006, paddle.length - 0.052, 0x998e78, 8);
+    box(westBank + paddle.width / 2, 0.092, paddle.z, paddle.width, 0.234, paddle.length, bronze, 1);
+    for (const z of [paddle.z - 0.54, paddle.z + 0.54]) {
+      box(westBank - 0.246, 0.119, z, 0.063, 0.186, 0.056, iron, 1);
+      box(westBank - 0.107, 0.205, z, 0.337, 0.034, 0.056, iron, 1);
+    }
+    const plunger = batch(mat);
+    architecture.add(plunger);
+    return plunger;
   }
-  const plunger = batch(mat);
-  architecture.add(plunger);
+  const plunger = footplate(paddle, westBank);
+  const southPlunger = footplate(southPaddle, southBank);
   for (const s of [-1, 1])
     for (const side of [-1, 1]) {
       floor.add(
@@ -561,7 +579,9 @@ export function build(mat: T.Material) {
     diaphragm,
     plate,
     plunger,
+    southPlunger,
     keyStone,
+    returnValve,
     floor,
     wall,
     doors,

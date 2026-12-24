@@ -19,7 +19,7 @@ import { landing, bounceDirections } from '../src/basin.ts';
 import { tilt, directions } from '../src/sun.ts';
 import { sunlight } from '../src/eclipse.ts';
 import { mirrorCamera } from '../src/mirror.ts';
-import { area, fillAt, fillTime, silver, supply, valve, internalReturn } from '../src/cistern.ts';
+import { area, returnArea, fillAt, fillTime, silver, supply, valve, internalReturn } from '../src/cistern.ts';
 import { waterIndex } from '../src/jet.ts';
 
 test('standing waves meet the stone walls at zero normal slope', () => {
@@ -184,7 +184,8 @@ test('light from the west bath reaches both sides of one ground glass below the 
 });
 
 test('the inlet waits for both a request and the parked slide, then delivers one full volume', () => {
-  assert.equal(area, 2 * poolLength * (poolWidth + frontWidth));
+  assert.equal(area + returnArea, 2 * poolLength * (poolWidth + frontWidth));
+  assert.equal(returnArea, frontWidth * poolLength);
   for (const fps of [20, 60, 144]) {
     const tick = supply();
     assert.equal(tick(120, 0, centreZ, true, false).height, 0);

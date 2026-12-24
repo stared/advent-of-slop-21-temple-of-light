@@ -201,14 +201,18 @@ export function homecoming() {
     direction = 0;
   let automatic = true,
     down = false;
-  return (dt: number, arrived: boolean, aligned: boolean, onStone = false) => {
+  return (dt: number, arrived: boolean, aligned: boolean, onStone = false, drawWater = false) => {
     const press = onStone && !down;
     down = onStone;
-    const manual = press && aligned && direction === 0;
-    if (manual) {
+    const manual = !drawWater && press && aligned && direction === 0;
+    // The reservoir valve holds a call for daylight until the open
+    // detent. A change already underway always runs to the next stop.
+    if (drawWater && aligned && direction === 0 && time > 0) {
+      direction = -1;
+    } else if (manual) {
       direction = time === 0 ? 1 : -1;
       automatic = false;
-    } else if (automatic && arrived && aligned) {
+    } else if (!drawWater && automatic && arrived && aligned) {
       direction = 1;
       automatic = false;
     }
@@ -219,6 +223,7 @@ export function homecoming() {
     const passes = (a: number, b: number) => (forward ? last < a && time >= a : last > b && time <= b);
     return {
       ...plateAt(time),
+      daylight: time === 0 && aligned,
       manual,
       shutter: passes(1.3, 20.45),
       movement: passes(6.3, 12.9),

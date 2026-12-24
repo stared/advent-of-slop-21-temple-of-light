@@ -118,7 +118,7 @@ export function circulation(vault = false) {
       ? Math.abs(Math.abs(x) - center) < 4.28 && Math.abs(Math.abs(z) - 18) < 7.49
       : Math.abs(Math.abs(x) - center) < (z < 0 ? poolWidth : frontWidth) / 2 &&
         Math.abs(Math.abs(z) - 8.5) < poolLength / 2;
-    if (pool && y < dy) source[i] = 1;
+    if (pool && y < dy) source[i] = !vault && x < 0 && z > 0 ? 2 : 1;
     const degrees = vault || source[i] ? 0 : mirrorHeat(x, y, z);
     heat[i] = Math.min(32, Math.round(8 * degrees)) * 1025;
     const phase = (Math.PI * (Math.abs(x) - center)) / (vault ? 9 : 6);
@@ -136,7 +136,8 @@ export function circulation(vault = false) {
   const warmup = 40;
   // Warm humid air vents through the perforated bed before flooding.
   // As the water rises, there is less entrainment below the rim.
-  let inlet = vault ? 0.93 : 0.88;
+  let inlet = vault ? 0.93 : 0.88,
+    western = inlet;
   let tick = 0;
   // Write into a separate volume. Spread the transport sweep over the
   // frames in one 200 ms interval, exposing only completed time slices.
@@ -148,7 +149,7 @@ export function circulation(vault = false) {
         y = Math.floor(i / w) % h,
         z = Math.floor(i / plane);
       if (source[i]) {
-        next[i] = inlet;
+        next[i] = source[i] === 2 ? western : inlet;
         continue;
       }
       if (y === h - 1 || x === 0 || x === w - 1 || z === 0 || z === d - 1) {
@@ -196,8 +197,11 @@ export function circulation(vault = false) {
   return {
     texture,
     columns: columns.texture,
-    update(dt: number, filled = 1) {
-      if (!vault) inlet = 0.88 + 0.05 * filled;
+    update(dt: number, filled = 1, returnFill = filled) {
+      if (!vault) {
+        inlet = 0.88 + 0.05 * filled;
+        western = 0.88 + 0.05 * returnFill;
+      }
       elapsed += dt;
       while (elapsed >= 0.2) {
         advance();
