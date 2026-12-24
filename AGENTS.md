@@ -4,6 +4,28 @@ One small web page, made for one day of [Advent of AI Slop](https://advent-of-sl
 2026). The task of each day is behind its door there. One repository per day, named
 `advent-of-slop-<day>-<title>`, for example `advent-of-slop-01-living-fishtank`.
 
+## Design principles
+
+- **Reason from first principles.** Understand why a reference works before borrowing from it.
+- **Question everything, including existing work.** Compare radically different approaches. Reconsider even the
+  premise at any stage, regardless of the effort already spent.
+- **Design for discovery.** Consider what visitors notice, feel, expect and eventually understand. Give them time.
+- **Think in relationships.** Seek opportunities for the same elements to serve multiple purposes, interact and
+  reveal one another.
+- **Take physical consistency seriously.** Follow the consequences of each phenomenon. Check that approximations
+  hold up under close inspection, from unexpected angles and as conditions change.
+- **Exercise restraint.** Ask what becomes possible by removing something.
+- **Review at every scale.** Revisit details, relationships, spatial organization, pacing and the whole experience.
+- **Challenge your assumptions.** Explore freely, linger and return. Distinguish technical verification from
+  evidence about the experience.
+- **Pursue excellence.** Treat rendering cost, difficulty and the prospect of a rewrite as engineering problems
+  to solve. They alone never justify an inferior design.
+
+## Temple of Light
+
+A wordless, explorable testament to a civilization's mastery of light. Let the architecture, materials and
+physical processes speak. Curiosity, contemplation and awe should arise from what visitors discover for themselves.
+
 ## What is here
 
 - `index.html` and `src/main.ts`: the page.
