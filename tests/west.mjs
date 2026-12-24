@@ -254,3 +254,10 @@ test('both rear treads can start projection on a full water curtain when dayligh
     assert.ok(!callProjector(x, z, true));
   }
 });
+
+test('the viewing tread is recessed clear of the route from the east wall to the exit', () => {
+  const [x, z, w, d] = thresholds.viewing;
+  assert.ok(z + d < obscura.south);
+  assert.ok(z - d > -20.8);
+  assert.ok(Math.abs(-10.36 - x) < w && Math.abs(-19.8 - z) < d);
+});

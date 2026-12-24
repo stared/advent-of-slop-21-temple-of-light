@@ -1,8 +1,9 @@
 import * as T from 'three';
+import { cassette } from './cassette.ts';
 import { Mason } from './vault.ts';
 import { court, well, tracks } from './courtPlan.ts';
 import { coincidences } from './coincidences.ts';
-import { imageRadius, colour, pump } from './pairs.ts';
+import { imageRadius, colour, pump, waistMetres, divergence } from './pairs.ts';
 import { finishes } from './finishes.ts';
 import { vertexShader } from './light.ts';
 import { extinction } from './transport.ts';
@@ -20,51 +21,7 @@ export function structure(material: T.Material, glazing: T.Material = material) 
   function ring(radius: number, r: number, y: number, colour: number) {
     m.add(new T.TorusGeometry(radius, r, 10, sides).rotateX(Math.PI / 2), x, y, z, colour, 1);
   }
-  const { half, length, depth, axis } = well;
-  const paving = 0x868179;
-  for (const sign of [-1, 1]) {
-    m.slab(x + (sign * (12 + half)) / 2, z, 12 - half, 24, paving, 3);
-    m.slab(x, z + (sign * (12 + length)) / 2, 2 * half, 12 - length, paving, 3);
-    m.box(x + sign * (half + 0.01), -depth / 2, z, 0.046, depth, 2 * length + 0.08, brass, 1);
-    m.box(x, -depth / 2, z + sign * (length + 0.01), 2 * half, 0.01 + depth, 0.046, brass, 1);
-    m.box(x + sign * 0.225, -depth + 0.06, z, 0.07, 0.12, 2 * length, dark, 1);
-  }
-
-  m.box(x, -depth - 0.04, z, 2 * half, 0.08, 2 * length, dark, 1);
-  function barrel(a: number, b: number, r: number, c: number, kind = 1) {
-    const g = new T.CylinderGeometry(r, r, b - a, 72).rotateX(Math.PI / 2);
-    m.add(g, x, axis, z + (a + b) / 2, c, kind);
-  }
-  for (const [a, b, r] of [
-    [-1.6, -1, 0.176],
-    [-1, -0.82, 0.094],
-    [0.06, 0.19, 0.076],
-    [0.33, 0.68, 0.197],
-    [0.68, 1.56, 0.252],
-  ] as const) {
-    barrel(a, b, r, dark);
-    for (const t of [a + 0.01, b - 0.01]) barrel(t - 0.009, t + 0.009, r + 0.008, brass);
-    m.box(x, (axis - depth - r) / 2, z + (a + b) / 2, 0.29, depth + axis - r + 0.08, (b - a) * 0.64, dark, 1);
-  }
-  // Motorized attenuator with a through bore. The witness at the
-  // upstream port stays violet as the beam beyond the stop fades.
-  for (const r of [0.038, 0.104]) {
-    m.add(
-      new T.CylinderGeometry(r, r, 0.092, 48, 1, true).rotateX(Math.PI / 2),
-      x,
-      axis,
-      z + well.stop,
-      dark,
-      1,
-    );
-  }
-  for (const f of [-1, 1]) {
-    m.add(new T.RingGeometry(0.038, 0.104, 48), x, axis, z + well.stop + f * 0.046, brass, 1);
-  }
-  m.box(x, axis - 0.19, z + well.stop, 0.13, 0.2, 0.08, dark, 1);
-  // Diffusing witness at the pump exit and crystal.
-  barrel(-0.824, -0.818, 0.039, 0x0c0b10, 7);
-  barrel(0.054, 0.061, 0.045, 0x101012, 7);
+  cassette(m, sides);
   // A conical vault begins at the lintels. Only the underside of
   // its circular readout emits. The room has no overhead projector.
   const top = height + 0.4;
@@ -106,7 +63,7 @@ export function structure(material: T.Material, glazing: T.Material = material) 
   m.add(new T.CircleGeometry(imageRadius + 0.056, sides).rotateX(Math.PI / 2), x, height, z, dark, 4);
   const assembly = m.mesh(material);
   // The pane reflects at the walk surface. Refraction displaces the hardware below.
-  const cover = new T.Mesh(new T.PlaneGeometry(2 * half, 2 * length).rotateX(-Math.PI / 2), glazing);
+  const cover = new T.Mesh(new T.CircleGeometry(well.radius, sides).rotateX(-Math.PI / 2), glazing);
   cover.position.set(x, 0, z);
   assembly.add(cover);
   assembly.updateMatrixWorld(true);
@@ -165,6 +122,31 @@ const float panelGain=.32;
 vec3 plate(vec2 uv){
   return panelGain*texture2D(exposureMap,uv).rgb*aperturePower;
 }
+// Soft footprint of the supports on the bed below the glass.
+float contact(vec2 at, vec2 mid,vec2 span){
+  vec2 q=max(abs(at-mid)-span,vec2(0.));
+  return exp(-16.*length(q));
+}
+float obscured(vec3 point,vec3 ray,vec3 lo,vec3 hi){
+  vec3 inv=1./(ray+vec3(1.e-7));
+  vec3 a=(lo-point)*inv,b=(hi-point)*inv;
+  vec3 first=min(a,b),last=max(a,b);
+  float near=max(first.x,max(first.y,first.z));
+  float far=min(last.x,min(last.y,last.z));
+  return near>.0001 && near<1. && far>near?1.:0.;
+}
+float throughWell(vec3 q,vec3 ray){
+  if(q.y>=-.01)return 1.;
+  vec3 hit=q+ray*(-q.y/ray.y);
+  if(length(hit.xz)>${well.radius})return 0.;
+  float mask=obscured(q,ray,vec3(-.14,-.615,-1.58),vec3(.14,-.305,-1.03));
+  vec3 p=vec3(abs(q.x),q.yz);
+  vec3 r=vec3(ray.x*(q.x<0.?-1.:1.),ray.yz);
+  mask+=obscured(p,r,vec3(.92,-.61,.51),vec3(1.43,-.25,.82));
+  mask+=obscured(p,r,vec3(.28,-.53,.56),vec3(.93,-.33,.77));
+  mask+=obscured(q,ray,vec3(-.274,-.65,.37),vec3(.274,-.19,.96));
+  return 1.-min(mask,1.);
+}
 vec3 glassImage(vec3 point,float mip){
   vec4 clip=projectionMatrix*viewMatrix*vec4(point,1.);
   vec2 uv=clip.xy/clip.w*.5+.5;
@@ -186,6 +168,12 @@ void main(){
   if(kind==8||kind==9)st=vec2(8.*atan(v.x,v.z),length(vec2(radius-R,H-v.y)));
   Finish stone=limestone(st,vec2(2.36,1.58),.42,kind==0?1.:0.);
   if(kind==1||kind==11)stone=bronze(st);
+  if(p.y<-.01){
+    // Ground porcelain, blued steel and polished brass. Coarse stone
+    // relief would change the reflected angular distribution here.
+    if(kind==12||kind==14)stone=Finish(vec3(.992+.024*fleck(st*260.)),0.,.26,0.);
+    if(kind==13)stone=Finish(vec3(1.),0.,.07,0.);
+  }
   normal=relief(p,normal,stone.height);
   vec3 albedo=surface.rgb*stone.colour;
   vec3 light=vec3(.018,.021,.029);
@@ -196,8 +184,9 @@ void main(){
     float edge=1.-smoothstep(.006,.009+min(.25,aa),seam);
     albedo*=1.-edge*.72;
   }
-  light+=vec3(.32,.44,.68)*aperture(vec3(32.,2.,-8.3),normal,5.)*1.1;
-  light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening*alignment);
+  vec3 blue=vec3(32.,2.,-8.3)-p,amber=vec3(24.,2.,-8.3)-p;
+  light+=vec3(.32,.44,.68)*aperture(vec3(32.,2.,-8.3),normal,5.)*1.1*throughWell(v,blue);
+  light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening*alignment)*throughWell(v,amber);
   // Integrate the same measured field over sixteen patches. A
   // Lambertian emitter sends power into the lower hemisphere only.
   if(p.y<H-.01&&aperturePower>0.){
@@ -210,7 +199,7 @@ void main(){
       float distance2=dot(ray,ray);
       float angles=max(0.,dot(normal,ray))*ray.y/distance2;
       vec3 radiance=textureLod(exposureMap,(vec2(tile)+.5)/4.,8.).rgb*panelGain*aperturePower;
-      light+=radiance*angles*area/(distance2+area)*clearPath(sqrt(distance2));
+      light+=radiance*throughWell(v,ray)*angles*area/(distance2+area)*clearPath(sqrt(distance2));
     }
   }
   float occ=1.-.6*exp(-3.3*length(p-eye+vec3(0.,1.62,0.)));
@@ -256,22 +245,83 @@ void main(){
     }
   }
   if(p.y<-.01){
-    // Within the sealed cassette, only the actual pump travels a
-    // luminous line. Limit the integral to the gap before the crystal.
+    // The direction after the second face is parallel to the
+    // original ray. Follow only the air below the 48 mm glass pane.
     view=normalize(cameraPosition-p-vec3(0.,displacement,0.));
     vec3 d=-view;
-    vec3 start= v+view*(-v.y/max(.0001,view.y));
-    vec2 b=start.xy-vec2(0.,${well.axis});
-    float t=clamp(-dot(b,d.xy)/max(.0001,dot(d.xy,d.xy)),0.,length(v-start));
-    float zz=start.z+t*d.z;
-    float a=length(b+t*d.xy);
-    float width=max(.0025,length(fwidth(v))*.4);
-    float beam=exp(-a*a/(width*width))*.0025/width*step(-.82,zz)*step(zz,.061);
-    float spill=1./(1.+330.*dot(v.xy-vec2(0.,${well.axis}),v.xy-vec2(0.,${well.axis})));
-    float power=zz<${well.stop}?1.:gainSetting;
-    float localPower=v.z<${well.stop}?1.:gainSetting;
-    color=light*albedo*.92+violet*pumpPower*(beam*8.*power+(spill*3.4+.12)*albedo*localPower+
-      (kind==7?1.6*localPower:0.));
+    vec3 below=v+view*max(0.,(-${well.glass}-v.y)/max(.0001,view.y));
+    vec2 b=below.xy-vec2(0.,${well.axis});
+    float t=clamp(-dot(b,d.xy)/max(.0001,dot(d.xy,d.xy)),0.,length(v-below));
+    float zz=below.z+t*d.z;
+    vec2 radial=b+t*d.xy;
+    float a=length(radial);
+    // Convolve the transverse Gaussian with a pixel footprint.
+    // Integrated line energy is conserved as the waist narrows.
+    float sigma2=.25*(${waistMetres ** 2}+${divergence ** 2}*pow(abs(zz-${well.crystal}),2.));
+    float pixel=max(.00001,length(fwidth(radial)));
+    float width=sqrt(sigma2+pixel*pixel/12.);
+    float beam=exp(-.5*a*a/(width*width))*.001/(width*max(.001,length(d.xy)));
+    beam*=step(${well.exit},zz)*step(zz,${well.crystal});
+    beam*=zz<${well.stop}?1.:gainSetting;
+    // Unfold the right-angle port about the splitting plane. The
+    // side beam passes through a waist the same distance beyond it.
+    vec2 g=below.yz-vec2(${well.axis},${well.stop});
+    float along=clamp(-dot(g,d.yz)/max(.0001,dot(d.yz,d.yz)),0.,length(v-below));
+    float xx=below.x+along*d.x;
+    vec2 offset=g+along*d.yz;
+    float focus=xx-${well.crystal - well.stop};
+    float variance=.25*(${waistMetres ** 2}+${divergence ** 2}*focus*focus);
+    vec2 grad=fwidth(offset);
+    float sideWidth=sqrt(variance+dot(grad,grad)/12.);
+    float rejected=1.-gainSetting;
+    beam+=rejected*exp(-.5*dot(offset,offset)/(sideWidth*sideWidth))*.001/(sideWidth*max(.001,length(d.yz)))*
+       step(0.,xx)*step(xx,${well.dump - 0.003});
+    // Diffusing faces at the head and crystal illuminate only the
+    // facing half-space. No violet spot behind the laser or collector.
+    vec3 toSource=vec3(0.,${well.axis},${well.exit})-v;
+    vec3 toCrystal=vec3(0.,${well.axis},${well.crystal})-v;
+    float spill=max(0.,dot(normal,normalize(toSource)))*max(0.,-normalize(toSource).z)/
+       (1.+310.*dot(toSource,toSource));
+    spill+=gainSetting*max(0.,dot(normal,normalize(toCrystal)))*max(0.,normalize(toCrystal).z)/
+       (1.+520.*dot(toCrystal,toCrystal));
+    vec3 toTrap=vec3(${well.dump - 0.003},${well.axis},${well.stop})-v;
+    spill+=rejected*max(0.,dot(normal,normalize(toTrap)))*max(0.,normalize(toTrap).x)/
+       (1.+410.*dot(toTrap,toTrap));
+    float port=kind==7?(v.z<${well.stop}?1.:gainSetting):0.;
+    if(kind==15)port=.65*rejected;
+    float ground=1.-smoothstep(.0,.14,v.y+${well.depth});
+    float support=contact(v.xz,vec2(${well.dump + 0.177},${well.stop}),vec2(.15,.13))+
+       contact(v.xz,vec2(0.,${well.rotor}),vec2(.06,.046))+
+       contact(v.xz,vec2(0.,-1.31),vec2(.17,.25))+
+       contact(v.xz,vec2(0.,${well.stop}),vec2(.066,.055))+
+       contact(v.xz,vec2(0.,${well.crystal}),vec2(.05,.022))+
+       contact(v.xz,vec2(0.,${well.branch}),vec2(.27,.29))+
+       contact(vec2(abs(v.x),v.z),vec2(1.17,${well.branch}),vec2(.22,.19));
+    float occlusion=1.-.85*ground*min(1.,support);
+    // Specular highlights follow the actual emissive sites and the
+    // two open passages. Rays beyond the retaining rim are blocked.
+    vec3 outgoing=reflect(-view,normal);
+    vec3 high=vec3(0.);
+    if(outgoing.y>0.){
+      vec3 r=outgoing*((H-v.y)/outgoing.y);
+      vec2 uv=.5+(v.xz+r.xz)/(2.*R);
+      if(length(uv-.5)<.5){
+        float blur=clamp(log2(1.+stone.roughness*stone.roughness*length(r)*1024./(2.*R)),0.,9.);
+        high=textureLod(exposureMap,uv,blur).rgb*panelGain*aperturePower*throughWell(v,r)*clearPath(length(r));
+      }
+    }
+    float c=min(1.,abs(dot(normal,view)));
+    vec3 base=kind==1?albedo:vec3(kind==13?.013:.04);
+    vec3 spec=mix(base,vec3(1.),pow(1.-c,5.));
+    float lightwell=.36+.64*max(0.,normal.y);
+    // Specular return from the two corridors on the curved fittings.
+    // These are the same apertures that supply diffuse illumination.
+    high+=vec3(.32,.44,.68)*1.1*throughWell(v,blue)*5./(dot(blue,blue)+5.)*
+      glossLobe(normal,view,normalize(blue),max(.31,stone.roughness));
+    high+=vec3(.45,.32,.19)*(.12+.68*returnOpening*alignment)*throughWell(v,amber)*4./(dot(amber,amber)+4.)*
+      glossLobe(normal,view,normalize(amber),max(.31,stone.roughness));
+    color=(light*lightwell*albedo+high*spec)*occlusion;
+    color+=violet*pumpPower*(beam*4.+spill*albedo*3.+1.6*port);
   }
   gl_FragColor=vec4(color*clearPath(length(p-start)),1.);
 }`;
@@ -280,17 +330,26 @@ export function detectorVault(shared: Record<string, T.IUniform>) {
   const returnOpening = { value: 0 };
   const material = new T.ShaderMaterial({
     vertexShader:
-      'varying float displacement;\n' +
+      'uniform float rotorAngle; varying float displacement;\n' +
       vertexShader.replace(
         'p=world.xyz;',
-        `p=world.xyz;
+        `if(finish.w==14.){
+      float a=cos(rotorAngle),b=sin(rotorAngle);
+      mat2 turn=mat2(a,b,-b,a);
+      vec2 axis=vec2(${x}.,${well.axis});
+      world.xy=axis+turn*(world.xy-axis);
+      n.xy=turn*n.xy;
+    }
+    p=world.xyz;
     displacement=0.;
-    if(world.y<0. && cameraPosition.y>0.){
+    // Coplanar paving may lie a few ulps below zero after rotation.
+    // Only vertices under the pane participate in refraction.
+    if(world.y<-.00001 && cameraPosition.y>0.){
       // Apparent depth of an object seen through the parallel cover.
       float rise=0.;
       for(int k=0;k<3;k++){
         vec3 view=normalize(cameraPosition-world.xyz-vec3(0.,rise,0.));
-        rise=${well.glass}*(1.-view.y/sqrt(1.52*1.52-1.+view.y*view.y));
+        rise=min(-world.y,${well.glass})*(1.-view.y/sqrt(1.52*1.52-1.+view.y*view.y));
       }
       displacement=rise;
       world.y+=rise;

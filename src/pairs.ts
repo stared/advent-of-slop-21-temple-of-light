@@ -17,6 +17,14 @@ const lower = (daughter * 1000) / windowNm[1] - 1;
 const upper = (daughter * 1000) / windowNm[0] - 1;
 export const pumpWaist = 65;
 export const spread = 1 / (4 * Math.PI * pumpWaist);
+
+// Transverse 1/e² radius, with a waist in the crystal. The units of
+// the source model are micrometres. Room geometry uses metres.
+export const waistMetres = pumpWaist * 1e-6;
+export const divergence = pump / (Math.PI * pumpWaist);
+export function pumpRadius(fromWaist: number) {
+  return Math.hypot(waistMetres, fromWaist * divergence);
+}
 // Tamošauskas et al. (2018), including the infrared idler band.
 export function indices(wavelength: number) {
   const u = wavelength * wavelength;

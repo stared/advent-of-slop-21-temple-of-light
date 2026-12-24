@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { type Pair, siteSigma as sigma, colour, imageRadius, meanImage, modes, pairSource } from './pairs.ts';
 import { crosses, thresholds } from './route.ts';
+import { stroke } from './drive.ts';
 import { court, tracks } from './courtPlan.ts';
 
 // Each annulus is a pressure plate. The outer stones integrate every
@@ -19,7 +20,20 @@ export const exposures = [
 export function transmission(occupation: number) {
   return Math.asinh(Math.sqrt(occupation)) ** 2 / Math.asinh(Math.sqrt(exposures[0].occupation)) ** 2;
 }
+// A half-wave plate rotates the linear pump polarization by 2 theta.
+// The splitter sends the complementary component into the side trap.
+export function angleFor(occupation: number) {
+  return 0.5 * Math.acos(Math.sqrt(transmission(occupation)));
+}
+export function splitPump(angle: number) {
+  return { forward: Math.cos(2 * angle) ** 2, side: Math.sin(2 * angle) ** 2 };
+}
+const angles = exposures.map((s) => angleFor(s.occupation));
 export function exposureClock() {
+  let angle = 0,
+    from = 0,
+    to = 0,
+    drive = 0;
   let awake = false,
     station = -1,
     requested = -1,
@@ -46,12 +60,22 @@ export function exposureClock() {
       // of old shots catching up after they stop.
       if (station >= 0 && awake) age += step;
       const change = station !== requested && (!awake || station < 0 || age >= 0.62);
+      // Move while the previous frame is fading. A change of mind
+      // starts at the actual angle. Expose only at a seated setting.
+      const target = angles[change ? requested : station] ?? 0;
+      if (to !== target) {
+        from = angle;
+        to = target;
+        drive = 0;
+      }
+      drive += step;
+      angle = drive >= 0.215 ? to : from + stroke(drive, to - from, 0.215, 0.062);
       const setting = exposures[station];
       const next = setting && age >= setting.period - 0.48;
       const fade = change || !awake || next;
       const rise = station < 0 ? 2.1 : 0.28;
       light = T.MathUtils.clamp(light + step * (fade ? -1 / (change ? 0.225 : 0.47) : 1 / rise), 0, 1);
-      if (light === 0 && (change || next)) {
+      if (light === 0 && (change || next) && angle === (angles[requested] ?? 0)) {
         station = requested;
         age = 0;
         if (station >= 0) id++;
@@ -61,6 +85,7 @@ export function exposureClock() {
     return {
       id: station < 0 ? -1 : id,
       occupation,
+      angle,
       station,
       light: T.MathUtils.smoothstep(light, 0, 1),
       release: inside && station === tracks.length - 1,
@@ -242,7 +267,8 @@ export function coincidences() {
     exposureMap: { value: frames.texture },
     aperturePower: { value: 0 },
     pumpPower: { value: 0 },
-    gainSetting: { value: 0 },
+    gainSetting: { value: 1 },
+    rotorAngle: { value: 0 },
   };
   const tick = exposureClock();
   let frame = tick(0, 0, 0);
@@ -250,7 +276,8 @@ export function coincidences() {
     frame = tick(dt, x, z);
     local.aperturePower.value = frame.light;
     local.pumpPower.value = T.MathUtils.damp(local.pumpPower.value, frame.pump, 4, dt);
-    local.gainSetting.value = frame.station < 0 ? 1 : transmission(frame.occupation);
+    local.rotorAngle.value = frame.angle;
+    local.gainSetting.value = splitPump(frame.angle).forward;
     return frame.release;
   }
   function prepare(renderer: T.WebGLRenderer) {

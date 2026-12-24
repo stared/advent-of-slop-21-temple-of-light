@@ -590,7 +590,13 @@ function draw(dt: number) {
   west.floor.visible = true;
   floor.visible = entranceVisible;
   render(hall, camera, frame);
-  expose(dt, T.MathUtils.smoothstep(doorGap, 0, 2.04), adaptation.range, adaptation.scale);
+  expose(
+    dt,
+    T.MathUtils.smoothstep(doorGap, 0, 2.04),
+    adaptation.range,
+    adaptation.scale,
+    insideCourt ? T.MathUtils.smoothstep(pos.z, -8, -1) : 0,
+  );
 }
 
 let sound: ReturnType<typeof acoustics> | undefined;

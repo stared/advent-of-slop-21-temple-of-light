@@ -26,7 +26,7 @@ vec3 radiance(vec2 uv,float occlusion){
 // would jump between meter cells when a small pupil crosses a cell edge.
 const metering = `
 uniform sampler2D previous,mediumGlow;
-uniform float elapsed, adaptation, scaleEV, latitude;
+uniform float elapsed, adaptation, scaleEV, latitude, court;
 void main(){
   float weight=0., total=0.,dark=0.,peak=0.;
   for(int i=0;i<17;i++){
@@ -49,6 +49,9 @@ void main(){
   float bright=log2(.48/max(peak,1.e-7));
   float target=min(surround,mix(surround,bright,.94));
   goal=mix(goal,clamp(target,-.27,20.),latitude);
+  // In the detector court a few bright sites occupy a tiny solid
+  // angle. Meter the dim surroundings over seconds, not per pulse.
+  goal+=court*clamp(log2(.036)-dark/weight-goal,0.,1.76);
   float opening=mix(.44,1.56,latitude);
   float closing=mix(1.75,4.2,latitude);
   float rate=goal>before?opening:closing;
@@ -148,6 +151,7 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     adaptation: { value: 0 },
     latitude: { value: 0 },
     scaleEV: { value: 0 },
+    court: { value: 0 },
     meter: { value: next.texture },
   };
   const reduction = {
@@ -172,7 +176,8 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: metering }),
   );
   const post = new T.Mesh(scene, new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: display }));
-  return (dt: number, adaptation: number, range: number, scale: number) => {
+  return (dt: number, adaptation: number, range: number, scale: number, court: number) => {
+    uniforms.court.value = court;
     uniforms.latitude.value = range;
     uniforms.scaleEV.value = scale;
     uniforms.previous.value = previous.texture;
