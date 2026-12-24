@@ -2,17 +2,16 @@ import * as T from 'three';
 import { type Pair, siteSigma as sigma, colour, imageRadius, meanImage, modes, pairSource } from './pairs.ts';
 import { crosses, thresholds } from './route.ts';
 import { stroke } from './drive.ts';
-import { court, tracks } from './courtPlan.ts';
+import { tracks } from './courtPlan.ts';
+import { floorContact, travel } from './courtFloor.ts';
 
 // Each annulus is a pressure plate. The outer stones integrate every
 // shot. Each inward step selects a weaker pump and a longer detector
 // hold. Stay to see fresh shots at that setting. Back up to compare.
 export const cells = 8192;
 export const exposures = [
-  { period: 1.9, occupation: 1.8 },
-  { period: 2.1, occupation: 0.19 },
-  { period: 2.35, occupation: 0.023 },
-  { period: 2.6, occupation: 0.0032 },
+  { period: 2.4, occupation: 0.8 },
+  { period: 2.7, occupation: 0.014 },
   { period: 2.95, occupation: 0.00052 },
   { period: 3.65, occupation: 0.000049 },
 ] as const;
@@ -41,16 +40,18 @@ export function exposureClock() {
     age = 0,
     id = 0;
   return (dt: number, x: number, z: number) => {
-    const r = Math.hypot(x - court.x, z - court.z);
+    const { r, gap, clear } = floorContact(x, z);
     const inside = x > 20 && z > -8;
     if (inside || crosses(x, z, thresholds.counter) || crosses(x, z, thresholds.return)) awake = true;
     if (z < -16 || x < 15) awake = false;
     // The overlap is smaller than the joint between neighbouring
     // stones and prevents chatter on the seam.
-    if (inside) {
+    const onBand = inside && !clear && gap > 0.012;
+    if (!awake || r > tracks[0]! + 0.038) requested = -1;
+    else if (onBand) {
       while (requested + 1 < tracks.length && r < tracks[requested + 1]! - 0.038) requested++;
       while (requested >= 0 && r > tracks[requested]! + 0.038) requested--;
-    } else if (!awake) requested = -1;
+    }
     let left = dt;
     while (left > 1e-10) {
       const step = Math.min(left, 1 / 120);
@@ -59,7 +60,7 @@ export function exposureClock() {
       // skip intermediate settings without a burst of flashes or a queue
       // of old shots catching up after they stop.
       if (station >= 0 && awake) age += step;
-      const change = station !== requested && (!awake || station < 0 || age >= 0.62);
+      const change = station !== requested && (!awake || station < 0 || age >= 0.74);
       // Move while the previous frame is fading. A change of mind
       // starts at the actual angle. Expose only at a seated setting.
       const target = angles[change ? requested : station] ?? 0;
@@ -73,8 +74,8 @@ export function exposureClock() {
       const setting = exposures[station];
       const next = setting && age >= setting.period - 0.48;
       const fade = change || !awake || next;
-      const rise = station < 0 ? 2.1 : 0.28;
-      light = T.MathUtils.clamp(light + step * (fade ? -1 / (change ? 0.225 : 0.47) : 1 / rise), 0, 1);
+      const rise = station < 0 ? 2.1 : 0.31;
+      light = T.MathUtils.clamp(light + step * (fade ? -1 / (change ? 0.26 : 0.47) : 1 / rise), 0, 1);
       if (light === 0 && (change || next) && angle === (angles[requested] ?? 0)) {
         station = requested;
         age = 0;
@@ -88,7 +89,8 @@ export function exposureClock() {
       angle,
       station,
       light: T.MathUtils.smoothstep(light, 0, 1),
-      release: inside && station === tracks.length - 1,
+      contact: onBand ? requested : -1,
+      release: inside && (clear || station === tracks.length - 1),
       pump: awake ? 1 : 0,
     };
   };
@@ -144,12 +146,15 @@ void main(){gl_FragColor=vec4(rgb*exp(-.5*dot(local,local)),1.);}
 `;
 
 function atlas() {
-  const target = new T.WebGLRenderTarget(1024, 1024, {
-    depthBuffer: false,
-    type: T.HalfFloatType,
-    generateMipmaps: true,
-    minFilter: T.LinearMipmapLinearFilter,
-  });
+  const target = () =>
+    new T.WebGLRenderTarget(1024, 1024, {
+      depthBuffer: false,
+      type: T.HalfFloatType,
+      generateMipmaps: true,
+      minFilter: T.LinearMipmapLinearFilter,
+    });
+  const signal = target(),
+    idler = target();
   // Sum signed tristimulus contributions at each site, then fit that
   // site into the display gamut. Only the emitted image is filtered
   // for optical blur and reflections from the stone.
@@ -167,7 +172,7 @@ function atlas() {
       vec3 e=texelFetch(incident,ivec2(gl_FragCoord.xy),0).rgb;
       float y=max(dot(e,vec3(.2126,.7152,.0722)),.00001);
       float low=min(0.,min(e.r,min(e.g,e.b)));
-      vec3 mapped=mix(e,vec3(y),-low/(y-low));
+      vec3 mapped=max(vec3(0.),mix(e,vec3(y),-low/(y-low)));
       gl_FragColor=vec4(mapped/(1.+.034*max(mapped.r,max(mapped.g,mapped.b))),1.);
     }`,
     }),
@@ -203,8 +208,8 @@ function atlas() {
     'position',
     new T.Float32BufferAttribute([-4, -4, 0, 4, -4, 0, 4, 4, 0, -4, 4, 0], 3),
   );
-  const at = new T.InstancedBufferAttribute(new Float32Array(4 * cells), 2);
-  const energy = new T.InstancedBufferAttribute(new Float32Array(6 * cells), 3);
+  const at = new T.InstancedBufferAttribute(new Float32Array(2 * cells), 2);
+  const energy = new T.InstancedBufferAttribute(new Float32Array(3 * cells), 3);
   geometry.setAttribute('at', at.setUsage(T.DynamicDrawUsage));
   geometry.setAttribute('energy', energy.setUsage(T.DynamicDrawUsage));
   const image = new T.Mesh(
@@ -224,64 +229,85 @@ function atlas() {
   image.frustumCulled = average.frustumCulled = false;
   let last = -2;
   function paint(renderer: T.WebGLRenderer, id: number, occupation: number) {
-    if (last === id) return;
+    if (last === id) return false;
     last = id;
+    const events = acquire(table, id, occupation);
     renderer.setRenderTarget(incident);
     if (id === -1) renderer.render(average, camera);
-    else drawShot(renderer, id, occupation);
-    renderer.setRenderTarget(target);
+    else drawShot(renderer, events, occupation, false);
+    renderer.setRenderTarget(signal);
     renderer.render(resolve, camera);
+    // Keep the two records physically distinct. Both light valves
+    // receive the same gate, including at the one-pair limit.
+    if (idlerOpen(occupation)) {
+      renderer.setRenderTarget(incident);
+      drawShot(renderer, events, occupation, true);
+      renderer.setRenderTarget(idler);
+      renderer.render(resolve, camera);
+    }
+    return true;
   }
-  function drawShot(renderer: T.WebGLRenderer, id: number, occupation: number) {
-    const events = acquire(table, id, occupation);
+  function drawShot(renderer: T.WebGLRenderer, events: Pair[], occupation: number, infrared: boolean) {
     let i = 0;
-    for (const pair of events)
-      for (const p of [pair.a, pair.b]) {
-        // An independent, monochrome detector readout for the infrared
-        // partner is enabled only in the last, sparse exposures.
-        if (p === pair.b && occupation >= 0.001) continue;
-        const rgb = p === pair.a ? colour(p.lambda) : new T.Vector3(0.44, 0.46, 0.54);
-        // Increase the gain of the readout as the pump weakens. Cap it
-        // before the one-pair limit to keep isolated spots in gamut.
-        const gain = Math.min(90, imageRadius ** 2 / (2 * sigma * sigma * cells * occupation)) * pair.count;
-        at.setXY(i, p.x, p.y);
-        energy.setXYZ(i, rgb.x * gain, rgb.y * gain, rgb.z * gain);
-        i++;
-      }
+    for (const pair of events) {
+      const p = infrared ? pair.b : pair.a;
+      const rgb = infrared ? new T.Vector3(0.44, 0.46, 0.54) : colour(p.lambda);
+      // The visible record is wavelength resolved. The other camera
+      // drives neutral phosphor, including when its photon was at 2 µm.
+      // In dense shots the electronics integrate per gate. At low
+      // count rates stop increasing the gain. A single event should
+      // carry the same replay energy in the last three settings.
+      const gain = Math.min(3.2, imageRadius ** 2 / (2 * sigma * sigma * cells * occupation)) * pair.count;
+      at.setXY(i, p.x, p.y);
+      energy.setXYZ(i, rgb.x * gain, rgb.y * gain, rgb.z * gain);
+      i++;
+    }
     at.needsUpdate = energy.needsUpdate = true;
     geometry.instanceCount = i;
     renderer.render(image, camera);
   }
   return {
     paint,
-    texture: target.texture,
+    signal: signal.texture,
+    idler: idler.texture,
     invalidate() {
       last = -2;
     },
   };
 }
 
+export function idlerOpen(occupation: number) {
+  return occupation > 0 && occupation < 0.001;
+}
 export function coincidences() {
   const frames = atlas();
   const local = {
-    exposureMap: { value: frames.texture },
+    visibleImage: { value: frames.signal },
+    partnerImage: { value: frames.idler },
+    bothOpen: { value: false },
     aperturePower: { value: 0 },
     pumpPower: { value: 0 },
     gainSetting: { value: 1 },
     rotorAngle: { value: 0 },
+    depression: { value: new Float32Array(tracks.length) },
   };
   const tick = exposureClock();
   let frame = tick(0, 0, 0);
   function advance(dt: number, x: number, z: number) {
     frame = tick(dt, x, z);
+    const stones = local.depression.value;
+    for (let i = 0; i < stones.length; i++) {
+      stones[i] = T.MathUtils.damp(stones[i]!, frame.contact === i ? travel : 0, 26, dt);
+    }
     local.aperturePower.value = frame.light;
+    local.bothOpen.value = idlerOpen(frame.occupation);
     local.pumpPower.value = T.MathUtils.damp(local.pumpPower.value, frame.pump, 4, dt);
     local.rotorAngle.value = frame.angle;
     local.gainSetting.value = splitPump(frame.angle).forward;
     return frame.release;
   }
   function prepare(renderer: T.WebGLRenderer) {
-    frames.paint(renderer, frame.id, frame.occupation);
+    return frames.paint(renderer, frame.id, frame.occupation);
   }
   return { local, advance, prepare, invalidate: frames.invalidate };
 }

@@ -216,7 +216,7 @@ test('running across the rings skips intermediate shots without flashing or queu
     assert.ok(changes.length >= 2 && changes.length <= 4);
     for (let i = 1; i < changes.length; i++) assert.ok(changes[i] - changes[i - 1] >= 0.78);
     const held = tick(0.1, 32, 4);
-    assert.equal(held.station, 5);
+    assert.equal(held.station, tracks.length - 1);
     assert.equal(held.light, 1);
   }
 });

@@ -1,5 +1,5 @@
 import { groundGlass, bathX, frontBathX, frontWidth, poolWidth, poolLength } from './wake.ts';
-import { extinction, exchange } from './transport.ts';
+import { extinction, exchange, dryScattering, phaseFunction } from './transport.ts';
 import { well } from './oculus.ts';
 import { columnStep } from './air.ts';
 import { cellOptics, pivot } from './eclipse.ts';
@@ -176,6 +176,7 @@ float fog(vec3 x){
 // Extinction is per metre along the ray. Both volumes use the same
 // time interpolation. The haze integral is normalized to two hall heights.
 ${extinction}
+${phaseFunction}
 float hallPath(vec3 a,vec3 b){
   float wet=0.;
   for(int i=0;i<8;i++)wet+=fog(mix(a,b,(float(i)+.5)/8.));
@@ -248,17 +249,14 @@ float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
     // includes absorption; neither the air nor the mirror emits light.
     float droplets=mist*water*(1.+variation*.65);
     float extinction=dry+droplets;
-    float albedo=(.0015+droplets)/extinction;
+    float albedo=(${dryScattering}+droplets)/extinction;
     float opticalDepth=extinction*stepSize;
     sum+=albedo*shaft(pos,s,(i*7+int(jitter*32.))%32)*sunlightAt(pos,s)*exp(-tau)*(1.-exp(-opticalDepth));
     tau+=opticalDepth;
   }
   // Mixture of isotropic and forward Henyey-Greenstein scattering.
   float cosine=dot(rd,normalize(vec3(.62,s,0.)));
-  float g=.72;
-  float phase=(1.-g*g)/pow(1.+g*g-2.*g*cosine,1.5);
-  // Both phases integrate to 4*pi over the sphere.
-  return sum*(.25*directSun)*(.48+.52*phase);
+  return sum*(.25*directSun)*dustPhase(cosine);
 }
 float bathCentre(vec2 r){
   return r.y<0.?${bathX}:${frontBathX};

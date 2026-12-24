@@ -51,8 +51,9 @@ void main(){
   goal=mix(goal,clamp(target,-.27,20.),latitude);
   // In the detector court a few bright sites occupy a tiny solid
   // angle. Meter the dim surroundings over seconds, not per pulse.
-  goal+=court*clamp(log2(.036)-dark/weight-goal,0.,1.76);
-  float opening=mix(.44,1.56,latitude);
+  float vault=clamp(.94*(log2(.016)-dark/weight),0.,6.55);
+  goal=mix(goal,max(goal,vault),court);
+  float opening=mix(.44,1.56,latitude)+court*.18;
   float closing=mix(1.75,4.2,latitude);
   float rate=goal>before?opening:closing;
   float ev=mix(before,goal,1.-exp(-rate*elapsed));
@@ -74,15 +75,27 @@ void main(){
         +radiance(coord+b,0.)+radiance(coord-b,0.);
   gl_FragColor=vec4(c*.25,1.);
 }`;
+// Pair adjacent samples using linear interpolation. The separable
+// kernel is a circular Gaussian, including the low-intensity skirt
+// that remains visible when looking towards a bright exit pupil.
+function radialKernel(sigma: number) {
+  const g = (i: number) => Math.exp(-0.5 * (i / sigma) ** 2);
+  const sum = 1 + 2 * Array.from({ length: 6 }, (_, i) => g(i + 1)).reduce((a, b) => a + b);
+  return [
+    `vec3 c=texture2D(image,coord).rgb*${1 / sum};`,
+    ...[1, 3, 5].map((i) => {
+      const f = g(i) + g(i + 1);
+      const offset = i + g(i + 1) / f;
+      return `c+=(texture2D(image,coord+stride*${offset}).rgb+texture2D(image,coord-stride*${offset}).rgb)*${f / sum};`;
+    }),
+  ].join('\n');
+}
 const diffuse = `
 varying vec2 coord;
 uniform sampler2D image;
 uniform vec2 stride;
 void main(){
-  vec2 a=stride*1.260172, b=stride*3.080538;
-  vec3 c=texture2D(image,coord).rgb*.332490;
-  c+=(texture2D(image,coord+a).rgb+texture2D(image,coord-a).rgb)*.317268;
-  c+=(texture2D(image,coord+b).rgb+texture2D(image,coord-b).rgb)*.016487;
+  ${radialKernel(1.34)}
   gl_FragColor=vec4(c,1.);
 }`;
 
@@ -94,10 +107,26 @@ varying vec2 coord;
 uniform sampler2D meter;
 uniform float scaleEV;
 uniform sampler2D narrow, mediumGlow, broad;
+// Smooth reconstruction at the two coarsest scales. Bicubic B-spline
+// weights factor into four filtered texture reads.
+vec3 skirt(sampler2D image,vec2 uv){
+  vec2 size=vec2(textureSize(image,0));
+  vec2 p=uv*size-.5;
+  vec2 f=fract(p),inv=1.-f;
+  vec2 a=inv*inv*inv/6.;
+  vec2 b=(4.-6.*f*f+3.*f*f*f)/6.;
+  vec2 c=(4.-6.*inv*inv+3.*inv*inv*inv)/6.;
+  vec2 d=f*f*f/6.;
+  vec2 t=a+b;
+  vec2 lo=(floor(p)-.5+b/t)/size;
+  vec2 hi=(floor(p)+1.5+d/(c+d))/size;
+  return mix(mix(texture2D(image,hi).rgb,texture2D(image,vec2(lo.x,hi.y)).rgb,t.x),
+    mix(texture2D(image,vec2(hi.x,lo.y)).rgb,texture2D(image,lo).rgb,t.x),t.y);
+}
 void main(){
   vec3 c=radiance(coord,ambientOcclusion(coord));
-  vec3 glow=texture2D(narrow,coord).rgb*.064+texture2D(mediumGlow,coord).rgb*.079
-           +texture2D(broad,coord).rgb*.063;
+  vec3 glow=texture2D(narrow,coord).rgb*.064+skirt(mediumGlow,coord)*.079
+           +skirt(broad,coord)*.063;
   float ev=texture2D(meter,vec2(.5)).r-scaleEV;
   float vignette=.927-.96*dot(coord-.5,coord-.5);
   c=max(vec3(0.),(c+glow)*exp2(ev)*vignette);

@@ -1,7 +1,7 @@
 // The datum runs unbroken through the return mirror, the hall and the
 // detector vault. A flush glass disc protects the source beneath it.
 export const court = { x: 32, z: 4, bed: 0, height: 11.48 };
-export const tracks = [9.4, 8, 6.6, 5.2, 3.8, 2.4];
+export const tracks = [8.3, 6.45, 4.6, 2.85];
 export const well = {
   radius: 1.98,
   exit: -0.818,

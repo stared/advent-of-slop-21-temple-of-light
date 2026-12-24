@@ -63,13 +63,14 @@ test('the rotor can be interrupted without an exposure at the wrong power', () =
   const tick = exposureClock();
   let prev = tick(3, 32, -7);
   for (let i = 0; i < 1200; i++) {
-    const target = i < 450 ? Math.round(2.5 + 2.5 * Math.sin(i / 15)) : 5;
+    const last = tracks.length - 1;
+    const target = i < 450 ? Math.round(last * (1 + Math.sin(i / 15)) * 0.5) : last;
     const u = tick(1 / 120, 32, court.z - tracks[target] + 0.18);
     assert.ok(Math.abs(u.angle - prev.angle) < 0.05);
     if (u.id !== prev.id && u.id >= 0) assert.equal(u.angle, angleFor(u.occupation));
     prev = u;
   }
-  assert.equal(prev.station, 5);
+  assert.equal(prev.station, tracks.length - 1);
 });
 
 test('the clear walking surface spans the opening and all the optics stay below it', () => {

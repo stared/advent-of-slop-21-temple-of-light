@@ -1,9 +1,15 @@
 import * as T from 'three';
 import { cassette } from './cassette.ts';
+import { horizon, belt, polish, roof, roofY } from './horizon.ts';
+import { cavity, indirectCourt } from './courtLight.ts';
 import { Mason } from './vault.ts';
 import { court, well, tracks } from './courtPlan.ts';
 import { coincidences } from './coincidences.ts';
 import { imageRadius, colour, pump, waistMetres, divergence } from './pairs.ts';
+import { projection, lamps } from './projectors.ts';
+import { inlaid, strip, pavingColour } from './courtFloor.ts';
+import { inAir, glassAir, nearAir } from './projectorAir.ts';
+import { relay } from './relayOptics.ts';
 import { finishes } from './finishes.ts';
 import { vertexShader } from './light.ts';
 import { extinction } from './transport.ts';
@@ -22,8 +28,8 @@ export function structure(material: T.Material, glazing: T.Material = material) 
     m.add(new T.TorusGeometry(radius, r, 10, sides).rotateX(Math.PI / 2), x, y, z, colour, 1);
   }
   cassette(m, sides);
-  // A conical vault begins at the lintels. Only the underside of
-  // its circular readout emits. The room has no overhead projector.
+  // The conical underside surrounds a continuous matte receiving
+  // surface. Two projection axes clear the last annular lip.
   const top = height + 0.4;
   for (const [a, b] of [
     [20, 21.8],
@@ -39,7 +45,7 @@ export function structure(material: T.Material, glazing: T.Material = material) 
       m.box(door, 4.07, -8, 4.55, 0.14, 0.12, dark);
     }
   }
-  m.add(new T.CylinderGeometry(12, 12, top, sides / 2, 1, true, -Math.PI / 2, Math.PI), x, top / 2, z, wall);
+  horizon(m, sides);
   m.add(
     new T.CylinderGeometry(11.9, 11.76, 0.24, sides / 2, 1, true, -Math.PI / 2, Math.PI),
     x,
@@ -47,20 +53,15 @@ export function structure(material: T.Material, glazing: T.Material = material) 
     z,
     dark,
   );
-  m.box(x, top + 0.15, z, 24, 0.3, 24, dark);
+  m.box(x, top + 0.15, z, 28, 0.3, 28, dark);
   // The receiving plate is recessed in a flared ceramic light well.
   // Glancing light from the rim reaches the short inner face first.
   function sleeve(lo: number, hi: number, bottom: number, top: number, c: number, k: number) {
     m.add(new T.CylinderGeometry(hi, lo, top - bottom, sides, 1, true), x, (top + bottom) / 2, z, c, k);
   }
-  sleeve(12, 7.56, 6.25, height - 0.95, 0xb7ad9c, 8);
-  sleeve(7.56, 6.98, height - 0.95, height - 0.91, dark, 1);
-  sleeve(6.98, 5.55, height - 0.91, height, 0xcac5b9, 9);
-  ring(7.0, 0.045, height - 0.91, brass);
-  ring(7.52, 0.026, height - 0.95, brass);
-  ring(11.96, 0.052, 6.24, dark);
-  ring(imageRadius + 0.093, 0.032, height - 0.018, brass);
-  m.add(new T.CircleGeometry(imageRadius + 0.056, sides).rotateX(Math.PI / 2), x, height, z, dark, 4);
+  sleeve(roof.outer, roof.radius, roofY(roof.outer), height, roof.colour, 8);
+  ring(roof.radius, 0.012, height - 0.006, brass);
+  m.add(new T.CircleGeometry(imageRadius + 0.061, sides).rotateX(Math.PI / 2), x, height, z, 0xe7e6e1, 4);
   const assembly = m.mesh(material);
   // The pane reflects at the walk surface. Refraction displaces the hardware below.
   const cover = new T.Mesh(new T.CircleGeometry(well.radius, sides).rotateX(-Math.PI / 2), glazing);
@@ -74,6 +75,7 @@ export function structure(material: T.Material, glazing: T.Material = material) 
 // for s and p. The image is sampled at the cover, never at the barrel.
 const windowFragment =
   extinction +
+  glassAir +
   `
 centroid varying vec3 p;
 uniform sampler2D reflectedFloor;
@@ -88,16 +90,22 @@ void main(){
   vec4 clip=projectionMatrix*viewMatrix*vec4(p,1.);
   vec2 uv=clip.xy/clip.w*.5+.5;
   vec3 reflected=textureLod(reflectedFloor,vec2(1.-uv.x,uv.y),.9).rgb;
-  gl_FragColor=vec4(reflected*clearPath(distance(p,cameraPosition)),f);
+  vec3 centre=vec3(${x}.,0.,${z}.);
+  vec3 scattered=replayAir(cameraPosition-centre,p-centre);
+  gl_FragColor=vec4(reflected*clearPath(distance(p,cameraPosition))+scattered,f);
 }`;
 
 const shader =
   extinction +
   finishes +
+  lamps +
+  inlaid +
+  inAir +
+  nearAir +
   `
 uniform mat4 projectionMatrix;
 uniform sampler2D reflectedFloor,exposureMap;
-uniform float returnOpening,alignment,aperturePower,pumpPower;
+uniform float returnOpening,alignment,pumpPower;
 uniform int pass;
 uniform float gainSetting;
 varying float displacement;
@@ -112,15 +120,65 @@ const vec3 violet=vec3(${colour(pump)
     .toArray()
     .map((c) => Math.max(0, c))
     .join(',')});
-vec3 aperture(vec3 opening,vec3 normal,float area){
-  vec3 d=opening-p;
-  return vec3(max(0.,dot(normal,normalize(d)))*area/(dot(d,d)+area));
+// The glass above each detector and its objective sample the same
+// valve. One copies the whole image at small scale. The exit pupil
+// shows only the tiny angular portion sent towards this eye.
+vec3 inspection(vec3 at,vec3 view,int ch,bool lens){
+  if(aperturePower==0.||view.y<=0.||(ch==1&&!bothOpen))return vec3(0.);
+  vec2 slope=view.xz/max(.01,view.y);
+  vec2 site=toCeiling(at,slope);
+  vec2 q=vec2(abs(at.x)-${relay.witness},at.z-${relay.z});
+  if(ch==0)q.x=-q.x;
+  vec2 uv=.5+(lens?site/(2.*fieldRadius):q/${2 * relay.inspection});
+  float pixels=length(fwidth(uv))*740.;
+  vec3 record=slide(ch,uv,clamp(log2(max(1.,pixels)),0.,9.));
+  if(lens){
+    if(dot(uv-.5,uv-.5)>.25)return vec3(0.);
+    // The view of an exit lens is also a projection path. Test the
+    // line to the observer against the same shadow as the ceiling.
+    // Stop at shoulder height to avoid self-intersection inside the
+    // viewing mask, whose eye point is inside the head mesh.
+    int nearest=0;
+    float best=1.e4;
+    for(int i=0;i<apertureSamples;i++){
+      vec2 d=aperturePoint(ch,i).xz-at.xz;
+      float r=dot(d,d);
+      if(r<best){nearest=i;best=r;}
+    }
+    vec3 source=aperturePoint(ch,nearest);
+    vec2 path=slopeTo(source,eye-centre);
+    vec2 outUv=.5+toCeiling(source,path)/(2.*fieldRadius);
+    float open=clearLens(ch,nearest,outUv,1.39);
+    return record*(open*intensity*aperturePower/(pupilRadius*pupilRadius));
+  }
+  vec2 atScreen=2.*(uv-.5)*fieldRadius;
+  vec2 path=slopeTo(pupil(ch),vec3(atScreen,screenHeight).xzy);
+  float pickoff=${(relay.pickOff / (1 - relay.pickOff)) * (imageRadius / relay.inspection) ** 2};
+  float c=inversesqrt(1.+dot(path,path));
+  float delay=slabFactor(dot(path,path));
+  float area=(throwInAir+paneThickness*delay)*(throwInAir+paneThickness*ng2*delay*delay*delay);
+  return record*(intensity*aperturePower*pickoff*c*c*c*c/area);
 }
-// Transfer from detector values to radiance is applied at the panel,
-// never along a ray in the room. Keep single sites below saturation.
-const float panelGain=.32;
-vec3 plate(vec2 uv){
-  return panelGain*texture2D(exposureMap,uv).rgb*aperturePower;
+// Reproject the field on to every part of the visitor inside a
+// projection. The defocused field is a sum over the actual pupil.
+vec3 onCloth(vec3 at,vec3 normal){
+  vec3 flux=vec3(0.);
+  if(!interrupt||aperturePower==0.)return flux;
+  for(int ch=0;ch<2;ch++){
+    if(ch==1&&!bothOpen)continue;
+    if(distance(pupil(ch).xz,at.xz)>pupilRadius+.67*(at.y-pupilY))continue;
+    for(int i=0;i<apertureSamples;i++){
+      vec3 source=aperturePoint(ch,i);
+      vec2 q=slopeTo(source,at);
+      vec2 uv=.5+toCeiling(source,q)/(2.*fieldRadius);
+      float facing=max(0.,-dot(normal,vec3(q,1.).xzy));
+      if(dot(uv-.5,uv-.5)>.25||facing<=0.)continue;
+      float power=projectionGain(q,at.y-pupilY-paneThickness);
+      float coverage=clearLens(ch,i,uv,at.y);
+      flux+=slide(ch,uv,1.25)*(facing*power*coverage);
+    }
+  }
+  return flux*aperturePower*intensity/float(apertureSamples);
 }
 // Soft footprint of the supports on the bed below the glass.
 float contact(vec2 at, vec2 mid,vec2 span){
@@ -147,13 +205,19 @@ float throughWell(vec3 q,vec3 ray){
   mask+=obscured(q,ray,vec3(-.274,-.65,.37),vec3(.274,-.19,.96));
   return 1.-min(mask,1.);
 }
+${indirectCourt}
+${polish}
 vec3 glassImage(vec3 point,float mip){
   vec4 clip=projectionMatrix*viewMatrix*vec4(point,1.);
   vec2 uv=clip.xy/clip.w*.5+.5;
   return textureLod(reflectedFloor,vec2(1.-uv.x,uv.y),mip).rgb;
 }
 void main(){
-  int kind=int(surface.w+.5);
+  int part=int(surface.w+.5);
+  bool approach=part==3&&p.y>-.005&&aisleEdge(p.xz-centre.xz)<0.;
+  bool causeway=part==${strip}||approach;
+  bool band=part>=20&&part<${20 + tracks.length};
+  int kind=causeway||band?3:part;
   if(pass==1 && p.y<=.001)discard;
   vec3 start=cameraPosition;
   if(pass==6||pass==7)start=mix(start,p,clamp(-dot(bendPlane,vec4(start,1.))/dot(p-start,bendPlane.xyz),0.,1.));
@@ -166,65 +230,61 @@ void main(){
   if(abs(normal.y)<.6)st=abs(normal.x)>.7?p.zy:p.xy;
   if(p.z>4.&&radius>11.8)st=vec2(12.*atan(v.x,v.z),p.y);
   if(kind==8||kind==9)st=vec2(8.*atan(v.x,v.z),length(vec2(radius-R,H-v.y)));
-  Finish stone=limestone(st,vec2(2.36,1.58),.42,kind==0?1.:0.);
+  if(kind==3){
+    if(causeway)st=vec2(aisleEdge(v.xz),length(v.xz));
+    if(band)st=vec2(atan(v.x,v.z)*float(26-part),radius);
+  }
+  Finish stone=limestone(st,vec2(2.36,1.58),causeway?.95:.42,kind==0?1.:0.);
   if(kind==1||kind==11)stone=bronze(st);
-  if(p.y<-.01){
+  if(p.y<-.01&&kind!=3){
     // Ground porcelain, blued steel and polished brass. Coarse stone
     // relief would change the reflected angular distribution here.
     if(kind==12||kind==14)stone=Finish(vec3(.992+.024*fleck(st*260.)),0.,.26,0.);
-    if(kind==13)stone=Finish(vec3(1.),0.,.07,0.);
+    if(kind==13||kind==16||kind==17)stone=Finish(vec3(1.),0.,.07,0.);
   }
-  normal=relief(p,normal,stone.height);
-  vec3 albedo=surface.rgb*stone.colour;
-  vec3 light=vec3(.018,.021,.029);
-  if(kind==8||kind==9){
-    float angle=atan(v.x,v.z)*15.2788745;
-    float seam=abs(fract(angle+.5)-.5);
-    float aa=fwidth(angle);
-    float edge=1.-smoothstep(.006,.009+min(.25,aa),seam);
-    albedo*=1.-edge*.72;
-  }
+  if(kind!=${belt.part})normal=relief(p,normal,stone.height);
+  vec3 albedo=(approach?vec3(${new T.Color(pavingColour).toArray().join(',')}):surface.rgb)*stone.colour;
+  if(kind==8)albedo*=facets(v,max(length(dFdx(v)),length(dFdy(v))));
   vec3 blue=vec3(32.,2.,-8.3)-p,amber=vec3(24.,2.,-8.3)-p;
-  light+=vec3(.32,.44,.68)*aperture(vec3(32.,2.,-8.3),normal,5.)*1.1*throughWell(v,blue);
-  light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening*alignment)*throughWell(v,amber);
-  // Integrate the same measured field over sixteen patches. A
-  // Lambertian emitter sends power into the lower hemisphere only.
-  if(p.y<H-.01&&aperturePower>0.){
-    float size=R*.5;
-    float area=size*size/3.141593;
-    for(int i=0;i<16;i++){
-      ivec2 tile=ivec2(i%4,i/4);
-      vec2 at=(vec2(tile)-1.5)*size;
-      vec3 ray=vec3(at.x,H,at.y)-v;
-      float distance2=dot(ray,ray);
-      float angles=max(0.,dot(normal,ray))*ray.y/distance2;
-      vec3 radiance=textureLod(exposureMap,(vec2(tile)+.5)/4.,8.).rgb*panelGain*aperturePower;
-      light+=radiance*throughWell(v,ray)*angles*area/(distance2+area)*clearPath(sqrt(distance2));
-    }
-  }
+  vec3 light=roomLight(v,normal);
+  if(kind==6||kind==11)light+=onCloth(v,normal);
   float occ=1.-.6*exp(-3.3*length(p-eye+vec3(0.,1.62,0.)));
   vec3 color=light*albedo*occ;
+  if(kind==${belt.part})color=anamorph(v,normal,view,color);
   if(kind==4){
     vec2 uv=.5+v.xz/(2.*R);
-    // Tiled black detector glass around the illuminated part of the readout.
-    vec2 gap=abs(fract(v.xz/.54+.5)-.5);
-    vec2 w=min(vec2(.49),fwidth(v.xz)/.54);
-    vec2 seam=1.-smoothstep(vec2(.0),.005+w,gap);
-    color=.031*light+plate(uv)*(1.-.25*max(seam.x,seam.y));
+    // The projected image follows the same matte mineral coating
+    // even when a visitor cuts it off completely.
+    vec3 screen=texture2D(exposureMap,uv).rgb*aperturePower;
+    color=light*albedo+screen*mix(vec3(1.),stone.colour,.31);
   }
   if(kind==3){
 
     float d=100.;
-    const float tracks[6]=float[6](${tracks.map((t) => t.toFixed(1)).join(',')});
-    for(int i=0;i<6;i++)if(abs(radius-tracks[i])<abs(d))d=radius-tracks[i];
+    const float tracks[${tracks.length}]=float[${tracks.length}](${tracks.map((t) => t.toFixed(2)).join(',')});
+    for(int i=0;i<${tracks.length};i++)if(abs(radius-tracks[i])<abs(d))d=radius-tracks[i];
     float seam=abs(d);
     float footprint=max(.0006,fwidth(radius));
-    float f=.088+.86*pow(1.-abs(view.y),5.);
-    vec3 shine=glassImage(p,1.2);
+    float f=(causeway?.175:.078)+.79*pow(1.-abs(view.y),5.);
+    vec3 reflectedPoint=p;
+    if(band&&view.y>.01){
+      // A loaded band is slightly below the datum. The apparent
+      // image of the projection descends by twice that displacement.
+      vec3 end=v-view*((H-v.y)/view.y)*vec3(1.,-1.,1.);
+      reflectedPoint=centre+vec3(end.x,-H,end.z);
+    }
+    vec3 shine=glassImage(reflectedPoint,causeway?.62:1.26);
     color=mix(color,shine,f);
+    float edge=aisleEdge(v.xz);
+    float blur=max(.0004,.5*fwidth(edge));
+    if(abs(edge)<.06+blur){
+      float collar=1.-smoothstep(.013-blur,.013+blur,abs(edge+.024));
+      float bracket=1.-smoothstep(.015-blur,.015+blur,abs(edge-.028));
+      color=mix(color,(light*.4+shine*.31)*vec3(.85,.58,.25),min(1.,collar+bracket));
+    }
     // Integrate over the part of a rounded brass shoulder covered
     // by this pixel. At the far side one pixel may span both lips.
-    if(seam<.05+.5*footprint){
+    if(!causeway&&edge>0.&&seam<.05+.5*footprint){
       float a=max(-.05,d-.5*footprint), b=min(.05,d+.5*footprint);
       vec2 radial=v.xz/max(.01,radius);
       vec3 metal=vec3(0.);
@@ -237,14 +297,14 @@ void main(){
         vec2 field=(v.xz+reflected.xz*(H/max(.01,reflected.y)))/(2.*R);
         vec3 spec=vec3(0.);
         if(length(field)<.5&&reflected.y>0.){
-          spec=textureLod(exposureMap,.5+field,6.).rgb*panelGain*aperturePower*clearPath(H/reflected.y);
+          spec=textureLod(exposureMap,.5+field,6.).rgb*aperturePower*clearPath(H/reflected.y);
         }
         metal+=(light*.4+spec*.68)*vec3(.85,.58,.25);
       }
       color=mix(color,metal/12.,clamp((b-a)/footprint,0.,1.));
     }
   }
-  if(p.y<-.01){
+  if(p.y<-.01&&kind!=3){
     // The direction after the second face is parallel to the
     // original ray. Follow only the air below the 48 mm glass pane.
     view=normalize(cameraPosition-p-vec3(0.,displacement,0.));
@@ -307,7 +367,7 @@ void main(){
       vec2 uv=.5+(v.xz+r.xz)/(2.*R);
       if(length(uv-.5)<.5){
         float blur=clamp(log2(1.+stone.roughness*stone.roughness*length(r)*1024./(2.*R)),0.,9.);
-        high=textureLod(exposureMap,uv,blur).rgb*panelGain*aperturePower*throughWell(v,r)*clearPath(length(r));
+        high=textureLod(exposureMap,uv,blur).rgb*aperturePower*throughWell(v,r)*clearPath(length(r));
       }
     }
     float c=min(1.,abs(dot(normal,view)));
@@ -316,21 +376,31 @@ void main(){
     float lightwell=.36+.64*max(0.,normal.y);
     // Specular return from the two corridors on the curved fittings.
     // These are the same apertures that supply diffuse illumination.
-    high+=vec3(.32,.44,.68)*1.1*throughWell(v,blue)*5./(dot(blue,blue)+5.)*
+    high+=galleryLight()*throughWell(v,blue)*5./(dot(blue,blue)+5.)*
       glossLobe(normal,view,normalize(blue),max(.31,stone.roughness));
-    high+=vec3(.45,.32,.19)*(.12+.68*returnOpening*alignment)*throughWell(v,amber)*4./(dot(amber,amber)+4.)*
+    high+=passageLight()*throughWell(v,amber)*4./(dot(amber,amber)+4.)*
       glossLobe(normal,view,normalize(amber),max(.31,stone.roughness));
     color=(light*lightwell*albedo+high*spec)*occlusion;
+    color+=belowPane(below,v,0)+belowPane(below,v,1);
     color+=violet*pumpPower*(beam*4.+spill*albedo*3.+1.6*port);
+    if(kind==16||kind==17)color+=inspection(v,view,v.x<0.?0:1,kind==17);
   }
-  gl_FragColor=vec4(color*clearPath(length(p-start)),1.);
+  vec3 air=replayAir(start-centre,v+vec3(0.,displacement,0.));
+  gl_FragColor=vec4(color*clearPath(length(p-start))+air,1.);
 }`;
-export function detectorVault(shared: Record<string, T.IUniform>) {
+export function detectorVault(shared: Record<string, T.IUniform>, person: T.Group) {
   const readout = coincidences();
+  const projectionPair = projection(person, readout.local);
   const returnOpening = { value: 0 };
+  const cavityLight = cavity(
+    returnOpening,
+    shared.alignment!,
+    readout.local.aperturePower,
+    projectionPair.uniforms.exposureMap,
+  );
   const material = new T.ShaderMaterial({
     vertexShader:
-      'uniform float rotorAngle; varying float displacement;\n' +
+      `uniform float rotorAngle,depression[${tracks.length}]; varying float displacement;\n` +
       vertexShader.replace(
         'p=world.xyz;',
         `if(finish.w==14.){
@@ -340,11 +410,12 @@ export function detectorVault(shared: Record<string, T.IUniform>) {
       world.xy=axis+turn*(world.xy-axis);
       n.xy=turn*n.xy;
     }
+    if(finish.w>=20.&&finish.w<${20 + tracks.length}.)world.y-=depression[int(finish.w)-20];
     p=world.xyz;
     displacement=0.;
     // Coplanar paving may lie a few ulps below zero after rotation.
     // Only vertices under the pane participate in refraction.
-    if(world.y<-.00001 && cameraPosition.y>0.){
+    if(world.y<-.00001 && finish.w!=3.&&finish.w<20.&& cameraPosition.y>0.){
       // Apparent depth of an object seen through the parallel cover.
       float rise=0.;
       for(int k=0;k<3;k++){
@@ -356,19 +427,34 @@ export function detectorVault(shared: Record<string, T.IUniform>) {
     }`,
       ),
     fragmentShader: 'uniform sampler2D grain;\n' + shader,
-    uniforms: { ...shared, ...readout.local, returnOpening },
+    uniforms: {
+      ...shared,
+      ...projectionPair.uniforms,
+      returnOpening,
+      diffuseField: { value: cavityLight.texture },
+    },
     side: T.DoubleSide,
   });
   const glazing = new T.ShaderMaterial({
     vertexShader,
     fragmentShader: windowFragment,
-    uniforms: shared,
+    uniforms: { ...shared, ...projectionPair.uniforms },
     transparent: true,
     depthWrite: false,
   });
   const group = structure(material, glazing);
   return {
     ...readout,
+    spill: { courtImage: projectionPair.uniforms.exposureMap, courtPower: readout.local.aperturePower },
+    prepare(renderer: T.WebGLRenderer) {
+      const changed = readout.prepare(renderer);
+      const refresh = projectionPair.draw(renderer, changed);
+      cavityLight.illuminate(renderer, refresh);
+    },
+    invalidate() {
+      readout.invalidate();
+      projectionPair.invalidate();
+    },
     group,
     material,
     setOpening(gap: number) {

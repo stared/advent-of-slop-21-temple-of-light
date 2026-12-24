@@ -1,3 +1,4 @@
+import { spillThroughCourt } from './courtLight.ts';
 import { fromSlit } from './roofPaths.ts';
 import { theatre } from './lanterns.ts';
 import { inlets, inletZ, radius, illumination, separation, stops, field } from './colourPlan.ts';
@@ -92,6 +93,7 @@ ${spectralBand}
 ${fromSlit}
 ${sightline}
 ${theatre}
+${spillThroughCourt}
 ${cellOptics}
 // Intersection of the solar crescent with the rectangle subtended by
 // the grating. Use first-order angular coordinates on the solar tangent plane.
@@ -309,6 +311,7 @@ void main(){
     + stoneReturn(nn)
   );
   if(central<1.){
+    light+=fromCourt(p,nn);
     float neck=p.z<-44.?-78.:-11.;
     // Daylight entering the end passage, then returned by the silver.
     if(p.z< -44.)light+=vec3(.39,.40,.34)*.49*indirect(vec3(32.4,2.1,neck-.72),nn,2.52);

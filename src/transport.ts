@@ -1,6 +1,16 @@
 // Extinction per metre in the dry rooms and the condensation volumes.
 export const dry = 0.006,
   mist = 0.056;
+// The dry component is common to the sun chamber and the optical
+// court. Aerosol scattering is one quarter of dry extinction.
+export const dryScattering = 0.0015;
+export const phaseFunction = `
+float dustPhase(float cosine){
+  float g=.72;
+  float phase=(1.-g*g)/pow(1.+g*g-2.*g*clamp(cosine,-1.,1.),1.5);
+  return .48+.52*phase;
+}
+`;
 export const extinction = `
 const float dry=${dry}, mist=${mist};
 float clearPath(float metres){return exp(-dry*metres);}

@@ -1,5 +1,7 @@
 import * as T from 'three';
 import { Mason } from './vault.ts';
+import { courtPaving } from './courtFloor.ts';
+import { relay } from './relayOptics.ts';
 import { court, well } from './courtPlan.ts';
 
 const { x, z } = court;
@@ -16,12 +18,7 @@ const brass = 1,
 // rejects the remaining pump and sorts the two wavelength bands.
 // Both cameras look back into the head along transverse rails.
 export function cassette(m: Mason, sides: number) {
-  const pavement = new T.Shape();
-  pavement.moveTo(-12, -12).lineTo(12, -12).lineTo(12, 12).lineTo(-12, 12).closePath();
-  const hole = new T.Path();
-  hole.absarc(0, 0, radius, 0, Math.PI * 2, true);
-  pavement.holes.push(hole);
-  m.add(new T.ShapeGeometry(pavement, sides / 2).rotateX(-Math.PI / 2), x, 0, z, 0x868179, 3);
+  courtPaving(m, sides);
   const circle = (r: number, y: number, c: number, kind: number) => {
     m.add(new T.CircleGeometry(r, sides).rotateX(-Math.PI / 2), x, y, z, c, kind);
   };
@@ -168,8 +165,8 @@ export function cassette(m: Mason, sides: number) {
   foot(0, along, 0.49, 0.5, axis - 0.19);
   barrel(along + 0.29, along + 0.58, 0.135, iron);
   for (let i = 0; i < 6; i++) barrel(along + 0.32 + i * 0.043, along + 0.34 + i * 0.043, 0.159, bronze);
-  // Matched detector heads. Cable entries and the pump supply exit
-  // vertically through the bed, leaving the space around the axis clear.
+  // Each camera docks directly into its own upward-facing projector.
+  // The small glass on the camera receives a copy of the valve image.
   for (const side of [-1, 1]) {
     const tube = (a: number, b: number, r: number, c: number, k = brass) => {
       m.add(
@@ -196,9 +193,48 @@ export function cassette(m: Mason, sides: number) {
     m.box(x + side * 1.17, -depth + 0.025, z + along, 0.465, 0.0556, 0.59, iron, brass);
     for (const s of [-1, 1])
       for (const t of [-1, 1]) screw(side * 1.17 + s * 0.186, along + t * 0.25, -depth + 0.0528);
-    tube(1.43, 1.535, 0.087, iron);
-    const start = new T.Vector3(x + side * 1.528, axis, z + along);
-    m.tube(start, start.clone().setY(-depth), 0.042, iron, brass, 24);
-    m.tube(start.clone().setY(-depth + 0.06), start.clone().setY(-depth), 0.077, bronze, brass, 36);
+    tube(1.43, 1.538, 0.092, iron);
+    tube(1.443, 1.463, 0.105, bronze);
+    const vertical = (u: number, a: number, b: number, r: number, c: number, k = brass) => {
+      m.add(new T.CylinderGeometry(r, r, b - a, 80), x + side * u, (a + b) * 0.5, z + along, c, k);
+    };
+    const face = (u: number, y: number, r: number, c: number, k: number) => {
+      m.add(new T.CircleGeometry(r, 96).rotateX(-Math.PI / 2), x + side * u, y, z + along, c, k);
+    };
+    const { witness: l, inspection: r, offset, pupil, exit } = relay;
+    // A circular ground glass and a thin pressure ring. The four
+    // recesses are outside the active face, level with the cover.
+    vertical(l, -0.283, -0.178, r + 0.019, iron);
+    vertical(l, -0.18, -0.171, r + 0.018, bronze);
+    vertical(l, -0.171, -0.165, r + 0.008, iron);
+    face(l, -0.164, r, 0x354144, 16);
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI * 0.25;
+      m.add(
+        new T.CylinderGeometry(0.004, 0.004, 0.0015, 6),
+        x + side * l + (r + 0.013) * Math.cos(a),
+        -0.171,
+        z + along + (r + 0.013) * Math.sin(a),
+        iron,
+        brass,
+      );
+    }
+    // A straight-through objective with a decentered image. The
+    // barrel terminates below the exit plane to clear marginal rays.
+    vertical(offset, -depth, -depth + 0.04, 0.159, bronze);
+    vertical(offset, -depth + 0.04, exit - 0.002, 0.136, iron);
+    for (let j = 0; j < 8; j++) {
+      const a = -depth + 0.05 + j * 0.021;
+      vertical(offset, a, a + 0.008, 0.154, bronze);
+    }
+    vertical(offset, axis - 0.065, axis + 0.065, 0.143, ceramic, enamel);
+    vertical(offset, axis + 0.067, axis + 0.087, 0.147, bronze);
+    vertical(offset, exit - 0.181, exit - 0.109, 0.146, bronze);
+    for (let j = 0; j < 3; j++) {
+      const a = exit - 0.1 + j * 0.029;
+      vertical(offset, a, a + 0.013, 0.142, bronze);
+    }
+    vertical(offset, exit - 0.007, exit - 0.001, pupil + 0.014, 0x101419);
+    face(offset, exit, pupil, 0x213342, 17);
   }
 }

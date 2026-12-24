@@ -231,7 +231,7 @@ const dust = new T.Points(
   }),
 );
 hall.add(dust);
-const observatory = detectorVault(dustUniforms);
+const observatory = detectorVault(dustUniforms, person);
 hall.add(observatory.group);
 const wing = north(dustUniforms, person);
 hall.add(wing.group);
@@ -239,7 +239,12 @@ const gate = northGate();
 const sideGate = eastGate();
 const passage = reveal();
 let transmission = 1;
-const east = daylight({ ...dustUniforms, flow: wing.flow, screenField: { value: lanterns.screenField } });
+const east = daylight({
+  ...dustUniforms,
+  ...observatory.spill,
+  flow: wing.flow,
+  screenField: { value: lanterns.screenField },
+});
 hall.add(east.group);
 const west = reflector({ ...dustUniforms, jetFlux: wing.jetFlux }, person, wing.jetState);
 hall.add(west.group);
@@ -433,7 +438,7 @@ function draw(dt: number) {
   const courtInSight =
     insideCourt || frustum.intersectsBox(chamberEntry) || frustum.intersectsBox(chamberExit);
   observatory.group.visible = (outside && courtInSight) || (eastGap > 0 && pos.z > -18);
-  if (observatory.group.visible) observatory.prepare(renderer);
+  if (observatory.group.visible || (outside && pos.z > -17)) observatory.prepare(renderer);
   const exitVisible = !insideCourt || frustum.intersectsBox(chamberExit);
   const passageVisible = exitVisible || frustum.intersectsBox(chamberEntry);
   const fromArm = outside && !insideCourt && pos.z > -15.85 && pos.x < 27;
@@ -610,7 +615,7 @@ function draw(dt: number) {
   if (silverDirty && silver > 0 && entranceVisible && (frustum.intersectsBox(silverBounds) || atGlass)) {
     silverDirty = false;
     uniforms.aboveBath.value = null;
-    uniforms.pass.value = 7;
+    uniforms.pass.value = 8;
     wall.visible = true;
     floor.visible = false;
     silverEye.update(renderer, hall);
@@ -695,7 +700,7 @@ function draw(dt: number) {
     T.MathUtils.smoothstep(doorGap, 0, 2.04),
     adaptation.range,
     adaptation.scale,
-    insideCourt ? T.MathUtils.smoothstep(pos.z, -8, -1) : 0,
+    outside ? T.MathUtils.smoothstep(pos.z, -13.6, -7.2) * T.MathUtils.smoothstep(pos.x, 19, 23.4) : 0,
   );
 }
 
