@@ -192,19 +192,38 @@ export function plateAt(t: number) {
     lens: stroke(t - 16.9, 1, 3.55, 0.46),
   };
 }
+// A reversible camshaft drives the entire changeover. Run to a
+// detent before accepting another stroke so the carriage can never
+// reverse under load. A sustained footfall requests just one change.
+export const changeover = 21.75;
 export function homecoming() {
-  let time = -1;
-  return (dt: number, arrived: boolean, aligned: boolean) => {
-    if (time < 0 && arrived && aligned) time = 0;
+  let time = 0,
+    direction = 0;
+  let automatic = true,
+    down = false;
+  return (dt: number, arrived: boolean, aligned: boolean, onStone = false) => {
+    const press = onStone && !down;
+    down = onStone;
+    const manual = press && aligned && direction === 0;
+    if (manual) {
+      direction = time === 0 ? 1 : -1;
+      automatic = false;
+    } else if (automatic && arrived && aligned) {
+      direction = 1;
+      automatic = false;
+    }
     const last = time;
-    if (time >= 0) time += dt;
-    const crosses = (t: number) => last < t && time >= t;
+    const forward = direction > 0;
+    time = T.MathUtils.clamp(time + direction * dt, 0, changeover);
+    if (time === 0 || time === changeover) direction = 0;
+    const passes = (a: number, b: number) => (forward ? last < a && time >= a : last > b && time <= b);
     return {
       ...plateAt(time),
-      shutter: crosses(1.3),
-      movement: crosses(6.3),
-      lock: crosses(12.9),
-      uncap: crosses(16.9),
+      manual,
+      shutter: passes(1.3, 20.45),
+      movement: passes(6.3, 12.9),
+      lock: passes(12.9, 6.3),
+      uncap: passes(16.9, 1.3),
     };
   };
 }

@@ -1,3 +1,5 @@
+import { darkRoom } from './obscura.ts';
+import { inWestPassage } from './westPlan.ts';
 import { supply } from './cistern.ts';
 import { depthFirst } from './occlusion.ts';
 import { detectorVault } from './court.ts';
@@ -201,6 +203,8 @@ const east = daylight({ ...dustUniforms, flow: wing.flow, screenField: { value: 
 hall.add(east.group);
 const west = reflector({ ...dustUniforms, jetFlux: wing.jetFlux }, person, wing.jetState);
 hall.add(west.group);
+const chamber = darkRoom(uniforms, person, west.received);
+hall.add(chamber.mesh);
 // The visitor changes materials between rooms and is never part of the masonry.
 depthFirst(hall, [wing.shader, east.mat]);
 hall.add(person);
@@ -372,6 +376,9 @@ function draw(dt: number) {
   const outside = inReturn(pos.x, pos.z);
   const insideCourt = outside && pos.z >= -8;
   const atMirror = inMirrorRoom(pos.x, pos.z);
+  const passageWest = inWestPassage(pos.x, pos.z);
+  chamber.mesh.visible = false;
+  const adaptation = chamber.advance(pos.x, pos.z);
   // Thick walls and the two dog-legs break all sight lines to the
   // original hall beyond these positions, even at the widest field of view.
   camera.updateMatrixWorld();
@@ -390,17 +397,19 @@ function draw(dt: number) {
   // A sightline between the rain and the jets has to cross one of
   // two short aisles. Include virtual portals below the floor as well.
   const aisleVisible = pos.z > -50.32 || aisleMouths.some((box) => frustum.intersectsBox(box));
-  const entranceVisible =
-    pos.z > -64 &&
-    !atMirror &&
-    (!outside || ((fromArm || insideCourt) && exitVisible)) &&
-    (pos.z > -26.4 || (aisleVisible && frustum.intersectsBox(northMouth)));
+  const entranceVisible = passageWest
+    ? pos.z > -17.5
+    : pos.z > -64 &&
+      !atMirror &&
+      (!outside || ((fromArm || insideCourt) && exitVisible)) &&
+      (pos.z > -26.4 || (aisleVisible && frustum.intersectsBox(northMouth)));
   // The eastern jamb can already be seen from the projector tread
   // and at a grazing angle through both doors of the north passage.
   const sightToRain =
     pos.z < -18.5 ||
     (!outside && northGap > 0 && frustum.intersectsBox(firstGate) && frustum.intersectsBox(northMouth));
   const atPassage =
+    !passageWest &&
     aisleVisible &&
     sightToRain &&
     pos.z > -64 &&
@@ -411,13 +420,9 @@ function draw(dt: number) {
         ? frustum.intersectsBox(sideExit)
         : true);
   const through = atPassage && uniforms.lift.value > 0;
-  const northVisible = seesVaults(
-    pos.z,
-    outside,
-    through,
-    northGap,
-    atGlass || frustum.intersectsBox(firstGate),
-  );
+  const northVisible =
+    !passageWest &&
+    seesVaults(pos.z, outside, through, northGap, atGlass || frustum.intersectsBox(firstGate));
   const atTunnel = !atMirror && pos.z < -48 && (pos.z < -63.55 || frustum.intersectsBox(tunnelMouth));
   west.group.visible = false;
   east.group.visible = false;
@@ -448,12 +453,12 @@ function draw(dt: number) {
   }
   uniforms.disturbed.value = pool.active;
   uniforms.waterLevel.value = pool.mean;
-  if (pool.active && entranceVisible) pool.update();
+  if (pool.active && (entranceVisible || chamber.exposed.value)) pool.update();
   const silver = uniforms.silverOpen.value,
     opening = uniforms.opening.value;
   const level = uniforms.fillLevel.value;
   bedDirty ||= pool.active || silver !== lastSilver || opening !== lastOpening || level !== lastLevel;
-  if (bedDirty && level > -depth && entranceVisible && opening > 0) {
+  if (bedDirty && level > -depth && (entranceVisible || chamber.exposed.value) && opening > 0) {
     lastLevel = level;
     lastSilver = silver;
     lastOpening = opening;
@@ -466,6 +471,16 @@ function draw(dt: number) {
     diffuse.draw(renderer);
     uniforms.indirectBed.value = diffuse.texture;
   }
+  if (chamber.exposed.value) {
+    person.visible = false;
+    dust.visible = architecture.visible = true;
+    doors.forEach((d) => (d.visible = true));
+    northDoors.forEach((d) => (d.visible = true));
+    eastDoors.forEach((d) => (d.visible = true));
+    chamber.capture(renderer, hall, floor);
+    person.visible = true;
+  }
+  chamber.mesh.visible = passageWest || atMirror || entranceVisible;
   dust.visible = architecture.visible = entranceVisible;
   doors.forEach((d) => (d.visible = entranceVisible));
   northDoors.forEach((d) => (d.visible = entranceVisible));
@@ -486,20 +501,24 @@ function draw(dt: number) {
   if (galleryVisible && east.group.visible) east.collect(renderer);
   east.floor.visible = false;
   west.group.visible =
-    atMirror || (northVisible && pos.z < -24 && pos.z > -74 && frustum.intersectsBox(westMouth));
+    atMirror ||
+    (passageWest && pos.z < -30) ||
+    (northVisible && pos.z < -24 && pos.z > -74 && frustum.intersectsBox(westMouth));
   west.floor.visible = false;
-  if (west.group.visible) west.prepare();
+  if (west.group.visible || passageWest) west.prepare();
   person.children.forEach(
     (d) =>
-      ((d as T.Mesh).material = insideCourt
-        ? observatory.material
-        : atMirror
-          ? west.material
-          : outside
-            ? east.mat
-            : pos.z < -19
-              ? wing.shader
-              : mat),
+      ((d as T.Mesh).material = passageWest
+        ? chamber.clothing
+        : insideCourt
+          ? observatory.material
+          : atMirror
+            ? west.material
+            : outside
+              ? east.mat
+              : pos.z < -19
+                ? wing.shader
+                : mat),
   );
   const facingWall = entranceVisible && pos.z > -18.61;
   const directDisk = facingWall && frustum.intersectsBox(wallPatch.bounds);
@@ -571,7 +590,7 @@ function draw(dt: number) {
   west.floor.visible = true;
   floor.visible = entranceVisible;
   render(hall, camera, frame);
-  expose(dt, T.MathUtils.smoothstep(doorGap, 0, 2.04));
+  expose(dt, T.MathUtils.smoothstep(doorGap, 0, 2.04), adaptation.range, adaptation.scale);
 }
 
 let sound: ReturnType<typeof acoustics> | undefined;
@@ -646,7 +665,10 @@ function arrive(dt: number) {
   uniforms.gate.value = doorGap;
   doors[0]!.position.x = -doorGap;
   doors[1]!.position.x = doorGap;
-  const cycle = home(dt, returned, state.parked);
+  const onStone = crosses(pos.x, pos.z, thresholds.viewing);
+  chamber.tread.position.y = T.MathUtils.damp(chamber.tread.position.y, onStone ? -0.009 : 0, 13, dt);
+  const cycle = home(dt, returned, state.parked, onStone);
+  if (cycle.manual) sound?.relay(pos.x, pos.z);
   if (cycle.shutter) sound?.hood(false);
   if (cycle.movement) sound?.trunnion(false);
   if (cycle.lock) sound?.trunnion(true);
@@ -825,12 +847,14 @@ function prime() {
   bath.draw(renderer);
   diffuse.draw(renderer);
   wing.prime(renderer);
+  chamber.prime(renderer);
   east.prepare(pos.x, 0);
   east.collect(renderer);
   west.prepare();
   observatory.prepare(renderer);
   const view = new T.PerspectiveCamera(71, 1, 0.12, 100);
   const views: [T.Object3D, number, number][] = [
+    [chamber.mesh, -11, -20],
     [wing.group, 0, -15],
     [east.group, 32, -30],
     [west.group, -28, -48],
@@ -876,6 +900,7 @@ canvas.addEventListener('webglcontextrestored', () => {
   displayLost = false;
   bedDirty = true;
   shadowPose.x = Infinity;
+  chamber.prime(renderer);
   observatory.invalidate();
   playback();
 });

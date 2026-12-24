@@ -26,9 +26,9 @@ vec3 radiance(vec2 uv,float occlusion){
 // would jump between meter cells when a small pupil crosses a cell edge.
 const metering = `
 uniform sampler2D previous,mediumGlow;
-uniform float elapsed, adaptation;
+uniform float elapsed, adaptation, scaleEV, latitude;
 void main(){
-  float weight=0., total=0.;
+  float weight=0., total=0.,dark=0.,peak=0.;
   for(int i=0;i<17;i++){
     for(int j=0;j<25;j++){
       vec2 uv=vec2((float(j)+.5)/25.,(float(i)+.5)/17.);
@@ -36,13 +36,24 @@ void main(){
       float y=dot(colour,vec3(.2126,.7152,.0722));
       float w=exp(-3.2*dot(uv-.5,uv-.5));
       total+=w*log2(.00045+min(y,5.));
+      dark+=w*log2(.00000002+y*exp2(-scaleEV));
+      peak=max(peak,y*exp2(-scaleEV));
       weight+=w;
     }
   }
   float before=texture2D(previous,vec2(.5)).r;
   float goal=clamp((log2(.016)-total/weight)*.57,-.27,1.52)*adaptation;
-  float rate=goal>before?.44:1.75;
-  gl_FragColor=vec4(mix(before,goal,1.-exp(-rate*elapsed)),0.,0.,1.);
+  // Use one physical exposure across both ends of a light trap.
+  // Limit the influence of a bright door with a soft highlight shoulder.
+  float surround=log2(.009)-dark/weight;
+  float bright=log2(.48/max(peak,1.e-7));
+  float target=min(surround,mix(surround,bright,.94));
+  goal=mix(goal,clamp(target,-.27,20.),latitude);
+  float opening=mix(.44,1.56,latitude);
+  float closing=mix(1.75,4.2,latitude);
+  float rate=goal>before?opening:closing;
+  float ev=mix(before,goal,1.-exp(-rate*elapsed));
+  gl_FragColor=vec4(min(ev,goal+2.35),0.,0.,1.);
 }`;
 
 // A small, intense pupil can dominate the whole image. Sparse taps on
@@ -78,12 +89,13 @@ const display =
   `
 varying vec2 coord;
 uniform sampler2D meter;
+uniform float scaleEV;
 uniform sampler2D narrow, mediumGlow, broad;
 void main(){
   vec3 c=radiance(coord,ambientOcclusion(coord));
   vec3 glow=texture2D(narrow,coord).rgb*.064+texture2D(mediumGlow,coord).rgb*.079
            +texture2D(broad,coord).rgb*.063;
-  float ev=texture2D(meter,vec2(.5)).r;
+  float ev=texture2D(meter,vec2(.5)).r-scaleEV;
   float vignette=.927-.96*dot(coord-.5,coord-.5);
   c=max(vec3(0.),(c+glow)*exp2(ev)*vignette);
   // Independently compressing each channel can turn a brilliant red
@@ -134,6 +146,8 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     previous: { value: previous.texture },
     elapsed: { value: 0 },
     adaptation: { value: 0 },
+    latitude: { value: 0 },
+    scaleEV: { value: 0 },
     meter: { value: next.texture },
   };
   const reduction = {
@@ -158,7 +172,9 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: metering }),
   );
   const post = new T.Mesh(scene, new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: display }));
-  return (dt: number, adaptation: number) => {
+  return (dt: number, adaptation: number, range: number, scale: number) => {
+    uniforms.latitude.value = range;
+    uniforms.scaleEV.value = scale;
     uniforms.previous.value = previous.texture;
     uniforms.meter.value = next.texture;
     uniforms.elapsed.value = dt;

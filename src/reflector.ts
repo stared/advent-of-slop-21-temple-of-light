@@ -1,3 +1,5 @@
+import { stroke } from './drive.ts';
+import { domeMouth } from './westPlan.ts';
 import { pencil } from './pencil.ts';
 import { delivered, duct } from './relay.ts';
 import { goldLight } from './guides.ts';
@@ -79,7 +81,13 @@ function alcove(material: T.Material) {
     m.box(-14.5, 2, -57 + s * 2.35, 5, 4, 0.3, stone);
     m.box(-14.5, 0.14, -57 + s * 2.13, 5, 0.28, 0.14, iron);
     m.box(-14.5, 0.28, -57 + s * 2.13, 5, 0.014, 0.078, brass, metal);
-    m.box(-28, 6, -57 + s * 15.1, 22, 12, 0.2, stone);
+    if (s < 0) m.box(-28, 6, -72.1, 22, 12, 0.2, stone);
+    else {
+      const { x, z, half, height } = domeMouth;
+      m.box(x, (12 + height) / 2, z + 0.1, 22, 12 - height, 0.2, stone);
+      for (const side of [-1, 1])
+        m.box(x + (side * (11 + half)) / 2, height / 2, z + 0.1, 11 - half, height, 0.2, stone);
+    }
     for (let i = 0; i < 17; i++) {
       const z = -57 + (i - 8) * 1.76;
       if (s > 0 && Math.abs(z + 57) < 2.3) continue;
@@ -289,6 +297,7 @@ vec3 reflected(vec3 q,vec3 d){
     float rib=abs(fract((hit.z+57.)/1.76+.5)-.5);
     colour*=.22+.78*smoothstep(.10,.12,rib);
   }
+  if(nn.z<-.9&&abs(hit.x+28.)<1.6&&hit.y<3.26)colour*=.11;
   float right=sphere(q,d,target,targetR),left=sphere(q,d,source,sourceR);
   if(left>0.&&left<farClip){farClip=left;colour=lampSurface(q+d*left,-d);}
   if(right>0.&&right<farClip){farClip=right;colour=glass(q+d*right,-d);}
@@ -406,9 +415,16 @@ export function reflector(
     }
     if (count) out.set(total / count, 1 - count / pattern.length);
   }
-  let elapsed = -1;
+  // The supply tread cracks the leading port of the sleeve. The
+  // second tread opens the rest. The pilot still goes dark whenever
+  // its stream is cut or before water reaches the receiving bell.
+  let pilot = -1,
+    elapsed = -1;
   function advance(dt: number, x: number, z: number) {
-    if (elapsed < 0 && crosses(x, z, thresholds.mirror)) elapsed = 0;
+    if (pilot < 0 && crosses(x, z, thresholds.supply)) pilot = 0;
+    if (pilot >= 0) pilot += dt;
+    if (elapsed < 0 && (crosses(x, z, thresholds.mirror) || crosses(x, z, thresholds.southMirror)))
+      elapsed = 0;
     if (elapsed >= 0) elapsed += dt;
   }
   function prepare() {
@@ -419,7 +435,8 @@ export function reflector(
       light = 0;
     for (let i = 0; i < spots.length; i++) {
       const { angle, phi, power: opening } = drum(elapsed, i);
-      const power = delivered(i, jetState.value[i]!.w, opening);
+      const sleeve = i === 3 ? Math.max(opening, stroke(pilot, 1, 1.4, 0.22)) : opening;
+      const power = delivered(i, jetState.value[i]!.w, sleeve);
       const central = reflectAt(angle, phi);
       const { at } = central;
       spots[i]!.set(at.x, at.y, at.z, power);
@@ -432,5 +449,5 @@ export function reflector(
     flux.value = total / spots.length;
     received.value = (0.91 * Math.exp(-dry * (2 * major - globeRadius)) * light) / spots.length;
   }
-  return { group, floor, material, advance, prepare };
+  return { group, floor, material, advance, prepare, received };
 }

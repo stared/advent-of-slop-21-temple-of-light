@@ -1,5 +1,6 @@
 import { MathUtils, Vector3 } from 'three';
 import { axisZ, fold } from './crossing.ts';
+import { inWestPassage, darkMouth, domeMouth, amberMouth } from './westPlan.ts';
 import { inMirrorRoom, inReturn } from './route.ts';
 
 type Mouth = { axis: 'x' | 'z'; plane: number; mid: number; width: number };
@@ -27,7 +28,7 @@ function through(a: Vector3, b: Vector3, gate: Mouth, p: Vector3) {
   p[l] = MathUtils.clamp(a[l] + (b[l] - a[l]) * t, gate.mid - gate.width, gate.mid + gate.width);
 }
 
-const knots = Array.from({ length: 10 }, () => new Vector3());
+const knots = Array.from({ length: 18 }, () => new Vector3());
 const horizontal = (a: Vector3, b: Vector3) => Math.hypot(a.x - b.x, a.z - b.z);
 export function stringPath(from: Vector3, to: Vector3, gates: readonly Mouth[], apparent: Vector3) {
   if (gates.length === 0) {
@@ -60,7 +61,8 @@ export function stringPath(from: Vector3, to: Vector3, gates: readonly Mouth[], 
 
 export function soundRoutes(ear: Vector3, lift: number, northGap: number) {
   const { x, z } = ear;
-  const dome = inMirrorRoom(x, z);
+  const west = inWestPassage(x, z);
+  const dome = inMirrorRoom(x, z) || west;
   const gallerySide = !dome && x > fold.west && z < -16 && z > -73;
   const north = z < -64 && !dome && !gallerySide;
   const jets = dome || north || (!gallerySide && z < -49.5);
@@ -68,7 +70,24 @@ export function soundRoutes(ear: Vector3, lift: number, northGap: number) {
   let gain = 1;
   if (dome) {
     common.push(domeDoor);
-    if (x < -17) common.push(domeExit);
+    if (west || x < -17) common.push(domeExit);
+    if (west) {
+      // The shortest open route to the water crosses the two elbows
+      // between the receiving globe and the darkroom. Lose the last
+      // trace of it around the far return to the entrance hall.
+      common.push(across(domeMouth.z, domeMouth.x, domeMouth.half));
+      if (z > -34.8) common.push(across(-34.8, -28, 1.6));
+      if (x > -26.4) common.push(side(-26.4, -33.2, 1.6));
+      if (x > -18.6 || z > -31.6) common.push(side(-18.6, -33.2, 1.6));
+      if (z > -31.6) common.push(across(-31.6, -17, 1.6));
+      if (z > amberMouth.z) {
+        common.push(across(amberMouth.z, amberMouth.x, amberMouth.half));
+        if (x < darkMouth.x || z > -19.24) {
+          common.push(side(darkMouth.x, darkMouth.z, darkMouth.half));
+          gain = 1 - MathUtils.smoothstep(z, -20.1, -16.5);
+        }
+      }
+    }
   } else if (north) {
     common.push(throat);
     if (z < -75.8) common.push(corner);

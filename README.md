@@ -13,6 +13,10 @@ Step on the small tread on the far bank and step off again. Follow the ripple up
 
 The glass sheets in the east aisle leave enough space to walk between them. Come back to the middle of the hall and turn towards the glass across the still pool nearest the entrance. Compare the pale disc with its reflection.
 
+Walk behind the tall turning stone. Take the west passage and let your eyes adjust through the two bends. Look across the high wall, then walk between it and the tiny opening behind you. Stand on the stone near the back wall. Give the mechanism time to settle. Stepping off and back on runs it in reverse.
+
+The other exit leads to the mirror chamber. Watch one amber beam arrive before the rest. Follow the fibres under the floor to find out why a beam sometimes disappears.
+
 Beyond the floor mirror, go around either side of the falling water. Both routes loop back.
 
 - Under the water arches, follow the amber strands west. From the far wall of the mirror chamber, look back through the doorway. Watch what disappears when one stream breaks. Two more mirrors carry a sliver of blue around the turns of the north passage.
@@ -21,7 +25,7 @@ Beyond the floor mirror, go around either side of the falling water. Both routes
 
 The round court connects the tall hall to the east door of the first room. You can enter from either end. Look up as you cross each brass ring. Stop anywhere to see more exposures at that setting. Near the centre, watch where the second spot appears. Look under your feet, then back up. Walk outwards to put the colours back together.
 
-Once you’ve visited the spectrum, return to the first hall and give the stone time to turn. Look down at the little images around the mirror, then back up. You passed those same shapes on the way in.
+If you haven’t used the western viewing stone, visiting the spectrum and returning to the first hall also turns the stone. Look down at the little images around the mirror, then back up. You passed those same shapes on the way in.
 
 </details>
 
@@ -30,7 +34,7 @@ Once you’ve visited the spectrum, return to the first hall and give the stone 
 <details>
 <summary>How the light travels, with optical references</summary>
 
-I count 17 optical effects across eight overlapping paths. That groups the two rainbows together and counts the production and detection of correlated pairs once. The same shaft of sunlight can split across several paths.
+Nine overlapping light paths connect the rooms. Several start at the same opening in the roof.
 
 | Path | What to look for |
 | --- | --- |
@@ -41,6 +45,7 @@ I count 17 optical effects across eight overlapping paths. That groups the two r
 | Jets → fibres → mirror → second focus | Total internal reflection and equal optical paths |
 | Grating → three collectors → one white disc | Diffraction and additive colour with complementary shadows |
 | Crystal below glass → two detectors → one overhead readout | Correlated photon pairs from down-conversion |
+| First hall → pierced foil → western chamber | Camera obscura, finite aperture blur and shadow projection |
 | Same roof on returning | Pinhole images and telescopic magnification |
 
 - The sky holds one instant of a partial eclipse. The renderer samples 32 directions across the visible portion of the [0.53° solar disc](https://ntrs.nasa.gov/api/citations/20220013453/downloads/TFAWS-2022-Short%20Course-Environments_Vector_Shading_MERGED.pptx.pdf#page=21), with limb darkening. Each sample represents an area of the crescent. The renderer uses the spread of angles within that area to estimate how much light clears a moving edge. The entrance, the main aperture and the last roof share that sky. The returning mechanism combines [pinhole images](https://science.nasa.gov/eclipses/safety/) and an ideal [11.2× Galilean telescope](https://wp.optics.arizona.edu/jgreivenkamp/wp-content/uploads/sites/11/2019/08/502-03-Imaging-with-a-Thin-Lens.pdf#page=27).
@@ -50,7 +55,9 @@ I count 17 optical effects across eight overlapping paths. That groups the two r
 - At full depth a sliding cover reveals a silver insert on the west bed and releases the east passage. The facets tilt 13.42°. A central solar ray refracts into the water, reflects from silver and reaches the underside of the water at about 50° from the normal. It returns to the bed about 1.58 m away. A separate 128-direction calculation estimates one diffuse return from the underside over both sunlit beds.
 - The paddle displaces 2.8 litres on a full stroke. A linear [gravity–capillary wave model](https://ocw.mit.edu/courses/18-357-interfacial-phenomena-fall-2010/229785489c81648500f89044a97c0e51_MIT18_357F10_Lecture19.pdf#page=2) supplies the height and slope for both the camera and the light. For moving water, eight bundles of four solar samples split by Fresnel reflectance and project onto the pool bed and the west wall. Both faces of a ground-glass plate share the same caustic field.
 - The analyzer has a 100 nm [thin film](https://www.aoml.noaa.gov/ftp/hrd/annane/prelim_notes/Rusher.pdf#page=59) on its cover glass. The coating and the [loaded polymer between crossed polarizers](https://sciencedemonstrations.fas.harvard.edu/presentations/photoelasticity) share an interference integral over 380–740 nm. Two discs are under compression. The third is a uniform wave plate. After the analyzer a [patterned retarder](https://www.meadowlark.com/wp-content/uploads/2024/11/LCPG-Operating-Principles.pdf) changes the polarization across the exit glass. The two [Fresnel reflectances](https://optics.byu.edu/docs/OpticsBook.pdf#page=92) of the still water reveal this difference. The polished floor uses the same calculation with an effective index.
-- Entering the north passage starts the water. The projector waits for both the tread and the first full flow at the pool. The same ballistic parcels that appear on screen drive shallow-water waves and a low layer of spray. The left channel stays still. At the receiving bells, reflected and refracted rays project light onto the east wall and the outer trough bed.
+- The western camera obscura has a 34 mm hole 6.32 m above the floor. The stone wall stands 6.13 m behind it. The renderer samples a live perspective from the aperture, estimates finite blur from depth and checks 16 paths for the moving shadow. Two field stops clip the view. A diffuse patch model estimates twelve passes of light between the passage walls. The doorway radiances and mean reflected image are approximations. Exposure adapts to the view on a compressed timescale.
+- The western viewing stone runs the same roof diaphragm and carriage seen from the entrance. A cam completes one stroke before accepting another. The mechanism can be left in either position.
+- Entering the north passage starts the water. The projector waits for both the tread and the first full flow at the pool. Both rear treads can call for the projection when the daylight shutter is closed. The same ballistic parcels that appear on screen drive shallow-water waves and a low layer of spray. The left channel stays still. At the receiving bells, reflected and refracted rays project light onto the east wall and the outer trough bed.
 - One laser path supplies the drawing on the [falling water](https://www.laserworld.com/en/laser-show-examples/laser-projection-on-fogscreen.html) and the light transmitted to the wall. Nine [water jets](https://www.oase.com/en-US/fountain-technology/jumpingjet-rainbow-flash-iii-dmx02-int) carry light by [total internal reflection](https://lecdem.physics.umd.edu/l/l5/970-l5-11.html). Each receiving bell diverts a modelled 32% of its light into a separate fibre bundle. A cut in a jet darkens the corresponding collimator in the rocking head. An [ellipsoidal mirror](https://www.montana.edu/jshaw/documents/17a%20EELE582_S15_TelescopeDesign.pdf#page=10) reunites diverging rays after a 25 m journey between its foci. A finite Gaussian beam integral accounts for the direction of view and interruption by the visitor.
 - A transmission grating with a [490 nm period](https://www.newport.com/medias/sys_master/npresources/h30/h1b/9954522529822/MKS%20Diffraction%20Grating%20Handbook/MKS-Diffraction-Grating-Handbook.pdf#page=23) disperses sunlight using [fits to the CIE colour matching functions](https://jcgt.org/published/0002/02/01/). Fifteen strips of reflected colour follow the dispersed band across the floor and wall. A tilted mirror sends part of the white order back to the falling water. Both sides of the shutter sample the same solar crescent and moving sheet. One and two internal reflections give the [primary and secondary rainbows](https://animations.physics.unsw.edu.au/jw/light/chromatic_dispersion_rainbows_Alexanders_dark_band.htm). Their appearance depends on where you stand and on [water dispersion at 20 °C](https://refractiveindex.info/?shelf=main&book=H2O&page=Daimon-20.0C).
 - Three collectors centred on 466, 534 and 606 nm intercept finite bands of the dispersed sunlight. A matrix solve sets neutral attenuators for a white field after the unequal fibre runs. Light scattered through the covers comes out of the same transmission budget. The renderer integrates the shaded spectrum over each window, then casts shadows from 32 positions on each exit pupil. Negative RGB components survive until the beams combine.

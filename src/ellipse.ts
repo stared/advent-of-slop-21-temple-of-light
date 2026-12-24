@@ -60,7 +60,7 @@ export function drumDirection(i: number, pitch: number) {
   return { angle, phi };
 }
 export function drum(t: number, i: number) {
-  const pitch = ((13 + 15 * i + 4.7 * Math.sin(t * 0.36)) * Math.PI) / 180;
+  const pitch = ((13 + 15 * i + 4.7 * Math.sin(Math.max(0, t) * 0.36)) * Math.PI) / 180;
   const start = [5.7, 3.8, 2.1, 0, 8.1, 10.2, 12.3, 14.4, 16.5][i]!;
   const power = MathUtils.smoothstep(t, start, start + 1.4);
   return { ...drumDirection(i, pitch), power };

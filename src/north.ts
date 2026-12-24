@@ -5,12 +5,13 @@ import { waterOptics, waterImage } from './basin.ts';
 import { foldLight } from './fold.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
-import { vertexWithWater, vertexShader, entranceAir } from './light.ts';
+import { airPortal } from './airPortal.ts';
+import { vertexWithWater } from './light.ts';
 import { waterCurtain, rainOptics } from './rain.ts';
 import { schedule, sinceCut, transmitted } from './jet.ts';
 import { guides, goldLight } from './guides.ts';
 import { scanner, rainSequence } from './scan.ts';
-import { thresholds, crosses, atJetTread, supplyRain } from './route.ts';
+import { callProjector, atJetTread, supplyRain } from './route.ts';
 import { vaults } from './vault.ts';
 
 const surfaceShader =
@@ -256,21 +257,8 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   });
   const { rain, gallery, bend, floor } = vaults(shader);
   const group = new T.Group();
-  const pane = new T.Mesh(
-    new T.PlaneGeometry(4.41, 4.01),
-    new T.ShaderMaterial({
-      uniforms,
-      vertexShader,
-      fragmentShader: entranceAir,
-      transparent: true,
-      depthWrite: false,
-      blending: T.CustomBlending,
-      blendSrc: T.OneFactor,
-      blendDst: T.SrcAlphaFactor,
-    }),
-  );
+  const pane = airPortal(uniforms, 4.41, 4.01);
   pane.position.set(0, 2, -18.98);
-  pane.renderOrder = 10;
   group.add(pane);
   const curtain = waterCurtain(laser.geometry, local, water.rain);
   const streams = guides(local, water.spray);
@@ -291,7 +279,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     if (local.pipes.value >= 0) local.pipes.value += dt;
     local.gateWidth.value = northGap;
     const inside = supplyRain(visitor.x, z, northGap, sideRequested);
-    const state = runRain(dt, inside, crosses(visitor.x, z, thresholds.projector));
+    const state = runRain(dt, inside, callProjector(visitor.x, z, sideRequested));
     flow.value = state.flow;
     time = state.time;
     water.advance(flow.value, local.pipes.value);

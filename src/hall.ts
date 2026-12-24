@@ -1,3 +1,4 @@
+import { hallMouth, obscura, fieldStop } from './westPlan.ts';
 import { valve } from './cistern.ts';
 import { closedEdge, well } from './oculus.ts';
 import { tilt } from './sun.ts';
@@ -125,8 +126,15 @@ export function build(mat: T.Material) {
       }
       obstacles.push([x, z, width / 2 + coping.width, 6.16]);
     }
-    if (s < 0) box(15.1 * s, 7.5, 0, 0.2, 15, 38);
-    else {
+    if (s < 0) {
+      const { z, half, height } = hallMouth;
+      box(-15.1, (15 + height) / 2, 0, 0.2, 15 - height, 38);
+      for (const [a, b] of [
+        [-19, z - half],
+        [z + half, 19],
+      ] as const)
+        box(-15.1, height / 2, (a + b) / 2, 0.2, height, b - a);
+    } else {
       box(15.1, 9.5, 0, 0.2, 11, 38);
       box(15.1, 2, -16.1, 0.2, 4, 5.8);
       box(15.1, 2, 5.1, 0.2, 4, 27.8);
@@ -206,9 +214,14 @@ export function build(mat: T.Material) {
   for (const s of [-1, 1]) {
     const edge = half + 0.105,
       span = width / 2 - edge;
-    box(-7.74, pivot.y, pivot.z + s * (edge + span / 2), 1.14, upper - lower, span, 0x89796a);
-    box(-7.08, pivot.y, pivot.z + s * (edge + span / 2), 0.2, upper - lower, span, basalt);
-    box(-7, pivot.y, pivot.z + s * (edge + 0.04), 0.19, upper - lower, 0.08, bronze, 1);
+    // Hang the two journals from the crosshead. A pier extending to
+    // the sill here would mask the crescent from the western pupil.
+    const bottom = pivot.y - 0.46;
+    const centre = (upper + bottom) * 0.5;
+    const h = upper - bottom;
+    box(-7.74, centre, pivot.z + s * (edge + span / 2), 1.14, h, span, 0x89796a);
+    box(-7.08, centre, pivot.z + s * (edge + span / 2), 0.2, h, span, basalt);
+    box(-7, centre, pivot.z + s * (edge + 0.04), 0.19, h, 0.08, bronze, 1);
     const bearing = (r: number, h: number, z: number, c: number) => {
       add(
         new T.CylinderGeometry(r, r, h, 72).rotateX(Math.PI / 2),
@@ -229,7 +242,7 @@ export function build(mat: T.Material) {
     box(-7.5 + depth / 2, y, -7.5, depth, 0.52, 7.69, 0x75695c);
     obstacles.push([-7.5 + depth / 2, -7.5, depth / 2, 3.845]);
   }
-  for (const z of [-11.2, -3.8]) box(-7, 7.5, z, 0.44, 15, 0.11, bronze, 1);
+  for (const z of [-11.2, -3.8]) box(-7, lower / 2, z, 0.44, lower, 0.11, bronze, 1);
   // The wall mirror is tucked behind the illuminated limestone.
   ring(-10.56, 3.8, -18.59, 3.42, 0.18, bronze);
   ring(-10.56, 3.8, -18.58, 3.39, 0.12, iron);
@@ -237,7 +250,14 @@ export function build(mat: T.Material) {
   // Continue the fluting across the two sliding leaves in the north wall.
   for (let i = -6; i <= 12; i++) {
     if (Math.abs(i) < 3) box(i * 1.1, 9.6, -18.75, 0.28, 10.8, 0.51, basalt);
-    else box(i * 1.1, 7.5, -18.75, 0.28, 15, 0.51, basalt);
+    else if (i >= -6 && i <= -3) {
+      // Splay the flutes clear of the entire entrance pupil.
+      for (const [lo, hi] of [
+        [0, obscura.aperture.y - 0.93],
+        [obscura.aperture.y + 0.93, 15],
+      ] as const)
+        box(i * 1.1, (lo + hi) / 2, -18.75, 0.28, hi - lo, 0.51, basalt);
+    } else box(i * 1.1, 7.5, -18.75, 0.28, 15, 0.51, basalt);
   }
   for (const s of [-1, 1]) {
     box(s * 2.35, 2.1, -18.74, 0.3, 4.2, 0.52, basalt);
@@ -480,7 +500,28 @@ export function build(mat: T.Material) {
       );
     }
   const limestone = 0xcac6b9;
-  box(0, 9.5, -19.1, 30, 11, 0.2, limestone);
+  const { aperture, clearance: r } = obscura;
+  const left = aperture.x - r,
+    right = aperture.x + r;
+  // Face of the removable aperture cartridge. The retaining ring
+  // surrounds the off-axis stop without cutting into its clear area.
+  const inset = new T.Shape();
+  inset.moveTo(-r, -r).lineTo(r, -r).lineTo(r, r).lineTo(-r, r).closePath();
+  inset.holes.push(fieldStop(1));
+  const front = aperture.z + obscura.stop.distance;
+  add(new T.ShapeGeometry(inset), aperture.x, aperture.y, front, limestone);
+  ring(aperture.x, aperture.y, front + 0.001, 0.332, 0.05, bronze);
+  ring(aperture.x, aperture.y, front + 0.002, 0.282, 0.01, iron);
+  for (const [l, h] of [
+    [-15, left],
+    [right, 15],
+  ] as const)
+    box((l + h) / 2, 9.5, -19.1, h - l, 11, 0.2, limestone);
+  for (const [lo, hi] of [
+    [4, aperture.y - r],
+    [aperture.y + r, 15],
+  ] as const)
+    box(aperture.x, (lo + hi) / 2, -19.1, 2 * r, hi - lo, 0.2, limestone);
   for (const s of [-1, 1]) box(s * 8.6, 2, -19.1, 12.8, 4, 0.2, limestone);
   add(new T.CircleGeometry(3.27, 192), -10.56, 3.8, -18.61, 0xffffff, 4);
   const wall = batch(mat);

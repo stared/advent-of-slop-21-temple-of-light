@@ -1,3 +1,4 @@
+import { fitsWest, hallMouth, domeMouth, inWestPassage } from './westPlan.ts';
 import { screen, housings } from './colourPlan.ts';
 import { eastWall } from './grating.ts';
 import { court } from './courtPlan.ts';
@@ -38,6 +39,10 @@ export function blockedNorth(x: number, z: number, gap: number, returnGap = 0, l
     )
       return true;
     return lift < 1.98 && Math.abs(x - fold.shutterX) < 0.53;
+  }
+  // Test the staggered western route before the neighbouring vaults.
+  if (z > domeMouth.z - 0.38 && (x < hallMouth.x + 0.47 || (x < -2.5 && z < -18.5 && z > -26.32))) {
+    return !fitsWest(x, z, clearance);
   }
   if (inMirrorRoom(x, z)) {
     if (x > -17.32) return Math.abs(z + 57) > 1.88;
@@ -191,16 +196,21 @@ export function seesVaults(
   if (inGallery) return z < -72 || throughSide;
   return z < -18.5 || (gap > 0 && facesDoor);
 }
+// The reverse feed also needs a request for light. When the side
+// shutter is open, daylight already illuminates the sheet.
+export function callProjector(x: number, z: number, sideRequested: boolean) {
+  return crosses(x, z, thresholds.projector) || (!sideRequested && crosses(Math.abs(x), z, thresholds.jets));
+}
 export function supplyRain(x: number, z: number, gap: number, sideRequested: boolean) {
   return (
     sideRequested ||
     (gap > 0.32 && z <= -19 && z >= -26 && Math.abs(x) < 2.1) ||
-    crosses(Math.abs(x), z, thresholds.jets) ||
-    crosses(x, z, thresholds.projector)
+    callProjector(x, z, sideRequested)
   );
 }
 export const eastGate = () => gate((x, z) => crosses(x, z, thresholds.return));
 export function inMirrorRoom(x: number, z: number) {
+  if (inWestPassage(x, z)) return false;
   return z <= -50.32 && z >= -63.68 ? x < -11.62 : x < -12.02 && z < -40;
 }
 
@@ -211,6 +221,9 @@ export const thresholds = {
   jets: [8.8, -48.35, 1.94, 1.1],
   jetReturn: [0, -65.7, 2.1, 1.1],
   mirror: [-15.2, -57, 1.1, 2.1],
+  viewing: [-10.36, -20.32, 1.11, 0.94],
+  supply: [-17, -27, 1.58, 1.05],
+  southMirror: [-28, -40, 1.58, 1.05],
   counter: [32, -9.1, 2.1, 1.1],
   return: [24, -9.1, 2.1, 1.1],
 } as const;
@@ -224,12 +237,17 @@ export function returnJourney() {
   let visited = false;
   return (x: number, z: number) => {
     visited ||= x >= 16.82 && x <= eastWall - 0.82 && z >= -72.68 && z < -16.32;
-    return visited && x < 14.4 && z > -17.73;
+    return visited && x < 14.4 && x > -14.4 && z > -17.73;
   };
 }
 
 // Any of the three approaches can be the first. The hydraulic sequence
 // itself runs just once and is independent of which tread released it.
 export function atJetTread(x: number, z: number) {
-  return crosses(Math.abs(x), z, thresholds.jets) || crosses(x, z, thresholds.jetReturn);
+  return (
+    crosses(Math.abs(x), z, thresholds.jets) ||
+    crosses(x, z, thresholds.jetReturn) ||
+    crosses(x, z, thresholds.supply) ||
+    crosses(x, z, thresholds.southMirror)
+  );
 }

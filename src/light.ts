@@ -3,7 +3,7 @@ import { extinction, exchange } from './transport.ts';
 import { well } from './oculus.ts';
 import { columnStep } from './air.ts';
 import { cellOptics, pivot } from './eclipse.ts';
-import { glass } from './polariscope.ts';
+import { glass, panelX } from './polariscope.ts';
 import { waterImage, waves, bathPaths } from './basin.ts';
 import { finishes } from './finishes.ts';
 import { instrument } from './heliograph.ts';
@@ -286,12 +286,26 @@ vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
 
 // Continue the air across the open doorway even where the visible surface
 // belongs to a different room. The destination colour gets attenuated once.
-export const entranceAir =
-  rays +
-  `
-void main(){
+const pathOrigin = `
+vec3 pathOrigin(){
   vec3 ro=cameraPosition;
   if(pass==1)ro=mix(ro,p,(reflectionLevel-ro.y)/(p.y-ro.y));
+  if(pass==2)ro=mix(ro,p,(-18.61-ro.z)/(p.z-ro.z));
+  if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
+  if(pass==5){
+    ro=mix(ro,p,(${panelX}-ro.x)/(p.x-ro.x));
+    ro.x=${panelX};
+  }
+  if(pass==3)ro=mix(ro,p,max(-ro.y/(p.y-ro.y),(-18.61-ro.z)/(p.z-ro.z)));
+  return ro;
+}
+`;
+export const entranceAir =
+  rays +
+  pathOrigin +
+  `
+void main(){
+  vec3 ro=pathOrigin();
   gl_FragColor=atmosphere(ro,normalize(ro-p),length(ro-p),opening);
 }`;
 
@@ -463,6 +477,7 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
 }
 
 ${waterImage}
+${pathOrigin}
 void main(){
   int kind=int(surface.w+.5);
   bool liquidSurface=kind==12;
@@ -470,15 +485,7 @@ void main(){
   bool garment=kind==6||kind==11;
   if(kind==11)kind=1;
   vec3 nn=normalize(n), v=normalize(cameraPosition-p);
-  vec3 ro=cameraPosition;
-  if(pass==1)ro=mix(ro,p,(reflectionLevel-ro.y)/(p.y-ro.y));
-  if(pass==2)ro=mix(ro,p,(-18.61-ro.z)/(p.z-ro.z));
-  if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
-  if(pass==5){
-    ro=mix(ro,p,(analyzer-ro.x)/(p.x-ro.x));
-    ro.x=analyzer;
-  }
-  if(pass==3)ro=mix(ro,p,max(-ro.y/(p.y-ro.y),(-18.61-ro.z)/(p.z-ro.z)));
+  vec3 ro=pathOrigin();
   float dist=length(ro-p);
   vec2 uv=p.xz;
   if(abs(nn.x)>.6)uv=p.zy;
