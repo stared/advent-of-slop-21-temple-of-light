@@ -1,11 +1,8 @@
-// Plan of the circular, shallowly dished projection floor. All the
-// entrance thresholds meet level ground. The central screen is flat.
-export const court = { x: 32, z: 4, bed: -1.35, height: 14.5, inner: 5.72, outer: 11.86 };
-export function ground(x: number, z: number) {
-  const r = Math.hypot(x - court.x, z - court.z);
-  const t = Math.max(0, Math.min(1, (r - court.inner) / (court.outer - court.inner)));
-  const end = Math.min(t, 1 - t);
-  const a = 0.12;
-  const slope = end < a ? (end * end) / (2 * a * (1 - a)) : (end - 0.5 * a) / (1 - a);
-  return court.bed * (t < 0.5 ? 1 - slope : slope);
+// The datum runs unbroken through the return mirror, the hall and the
+// detector vault. A flush glass strip protects the source beneath it.
+export const court = { x: 32, z: 4, bed: 0, height: 11.48 };
+export const tracks = [9.4, 8, 6.6, 5.2, 3.8, 2.4];
+export const well = { half: 0.52, length: 1.74, depth: 0.72, axis: -0.43, stop: -0.24, glass: 0.048 };
+export function ground(_x: number, _z: number) {
+  return court.bed;
 }

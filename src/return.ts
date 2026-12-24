@@ -24,7 +24,7 @@ const dark = 0x343338,
 const metal = 1;
 
 // Two plates carry the view of the spectrum around the north turn.
-// The third sightline leads from the projection court back to the well.
+// The third sightline leads from the detector vault back to the well.
 export const angleMirrors = [
   [chamfer.x, entryZ - chamfer.z, -chamfer.dx, chamfer.dz, chamfer.length - 0.19],
   [homePlate.x, homePlate.z, homePlate.nx, homePlate.nz, homePlate.width],

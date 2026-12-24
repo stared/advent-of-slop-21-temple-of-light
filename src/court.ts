@@ -1,8 +1,6 @@
 import * as T from 'three';
-import { cameraRange } from './contact.ts';
-import { entrainment } from './entrainment.ts';
 import { Mason } from './vault.ts';
-import { ground, court } from './courtPlan.ts';
+import { court, well, tracks } from './courtPlan.ts';
 import { coincidences } from './coincidences.ts';
 import { imageRadius, colour, pump } from './pairs.ts';
 import { finishes } from './finishes.ts';
@@ -10,461 +8,310 @@ import { vertexShader } from './light.ts';
 import { extinction } from './transport.ts';
 
 const dark = 0x323336,
-  wall = 0x82807b,
+  wall = 0xb9afa4,
   brass = 0xb88550;
-const { x, z, bed, height } = court;
-const lensY = bed + height;
-const limestoneColour = 0xd3cfc5;
-const plugRadius = 0.265;
-export function structure(material: T.Material) {
+const { x, z, height } = court;
+
+// The instrument lies along the continuation of the grating aisle. Its
+// 405 nm axis, crystal mount and baffled collector are below the walk.
+export function structure(material: T.Material, glazing: T.Material = material) {
   const m = new Mason();
-  // One continuous walkable surface. The stone plane at the foot of the
-  // cone is lapped flat. Outside the inlay the paving rises to both doors.
-  const sides = 256;
-  const disk = new T.CircleGeometry(court.inner, sides).rotateX(-Math.PI / 2);
-  m.add(disk, x, bed, z, limestoneColour, 2);
-  const ramp = new T.RingGeometry(court.inner, 12, sides, 96).rotateX(-Math.PI / 2);
-  const pos = ramp.attributes.position!;
-  for (let i = 0; i < pos.count; i++) pos.setY(i, ground(x + pos.getX(i), z + pos.getZ(i)));
-  ramp.computeVertexNormals();
-  m.add(ramp, x, 0, z, 0x928879, 3);
-  // Fill only the two square corners outside the radial ramp.
-  for (const s of [-1, 1]) {
-    const corner = new T.BufferGeometry();
-    const points: number[] = [];
-    for (let i = 0; i < sides / 4; i++) {
-      const a = (i * 2 * Math.PI) / sides,
-        b = ((i + 1) * 2 * Math.PI) / sides;
-      points.push(
-        s * 12,
-        0,
-        -12,
-        s * 12 * Math.sin(a),
-        0,
-        -12 * Math.cos(a),
-        s * 12 * Math.sin(b),
-        0,
-        -12 * Math.cos(b),
-      );
-    }
-    corner.setAttribute('position', new T.Float32BufferAttribute(points, 3));
-    corner.computeVertexNormals();
-    m.add(corner, x, 0, z, 0x928879, 3);
-  }
+  const sides = 192;
   function ring(radius: number, r: number, y: number, colour: number) {
-    m.add(new T.TorusGeometry(radius, r, 12, sides).rotateX(Math.PI / 2), x, y, z, colour, 1);
+    m.add(new T.TorusGeometry(radius, r, 10, sides).rotateX(Math.PI / 2), x, y, z, colour, 1);
   }
-  ring(court.inner - 0.01, 0.016, bed - 0.009, brass);
-  // Flush air supply and survey mark at the optical axis.
-  ring(court.inner + 0.052, 0.024, bed - 0.014, dark);
-  ring(court.inner + 0.092, 0.009, bed + 0.001, brass);
-  m.add(new T.CircleGeometry(plugRadius, 96).rotateX(-Math.PI / 2), x, bed + 0.001, z, 0x443425, 1);
-  ring(0.263, 0.012, bed, brass);
-  ring(0.16, 0.011, bed, brass);
-  // The slot opens between two rolled edges. Leave small solid
-  // bridges across it so it can be walked over.
-  for (let i = 0; i < 144; i++) {
-    const a = (2 * Math.PI * i) / 144;
+  const { half, length, depth, axis } = well;
+  const paving = 0x868179;
+  for (const sign of [-1, 1]) {
+    m.slab(x + (sign * (12 + half)) / 2, z, 12 - half, 24, paving, 3);
+    m.slab(x, z + (sign * (12 + length)) / 2, 2 * half, 12 - length, paving, 3);
+    m.box(x + sign * (half + 0.01), -depth / 2, z, 0.046, depth, 2 * length + 0.08, brass, 1);
+    m.box(x, -depth / 2, z + sign * (length + 0.01), 2 * half, 0.01 + depth, 0.046, brass, 1);
+    m.box(x + sign * 0.225, -depth + 0.06, z, 0.07, 0.12, 2 * length, dark, 1);
+  }
+
+  m.box(x, -depth - 0.04, z, 2 * half, 0.08, 2 * length, dark, 1);
+  function barrel(a: number, b: number, r: number, c: number, kind = 1) {
+    const g = new T.CylinderGeometry(r, r, b - a, 72).rotateX(Math.PI / 2);
+    m.add(g, x, axis, z + (a + b) / 2, c, kind);
+  }
+  for (const [a, b, r] of [
+    [-1.6, -1, 0.176],
+    [-1, -0.82, 0.094],
+    [0.06, 0.19, 0.076],
+    [0.33, 0.68, 0.197],
+    [0.68, 1.56, 0.252],
+  ] as const) {
+    barrel(a, b, r, dark);
+    for (const t of [a + 0.01, b - 0.01]) barrel(t - 0.009, t + 0.009, r + 0.008, brass);
+    m.box(x, (axis - depth - r) / 2, z + (a + b) / 2, 0.29, depth + axis - r + 0.08, (b - a) * 0.64, dark, 1);
+  }
+  // Motorized attenuator with a through bore. The witness at the
+  // upstream port stays violet as the beam beyond the stop fades.
+  for (const r of [0.038, 0.104]) {
     m.add(
-      new T.BoxGeometry(0.016, 0.012, 0.09).translate(0, 0, court.inner + 0.049).rotateY(a),
+      new T.CylinderGeometry(r, r, 0.092, 48, 1, true).rotateX(Math.PI / 2),
       x,
-      bed + 0.004,
-      z,
-      brass,
+      axis,
+      z + well.stop,
+      dark,
       1,
     );
   }
-  const top = 16;
+  for (const f of [-1, 1]) {
+    m.add(new T.RingGeometry(0.038, 0.104, 48), x, axis, z + well.stop + f * 0.046, brass, 1);
+  }
+  m.box(x, axis - 0.19, z + well.stop, 0.13, 0.2, 0.08, dark, 1);
+  // Diffusing witness at the pump exit and crystal.
+  barrel(-0.824, -0.818, 0.039, 0x0c0b10, 7);
+  barrel(0.054, 0.061, 0.045, 0x101012, 7);
+  // A conical vault begins at the lintels. Only the underside of
+  // its circular readout emits. The room has no overhead projector.
+  const top = height + 0.4;
   for (const [a, b] of [
     [20, 21.8],
     [26.2, 29.8],
     [34.2, 44],
   ] as const)
     m.box((a + b) / 2, 2, -8.15, b - a, 4, 0.3, wall);
-  m.box(x, 10, -8.15, 24, 12, 0.3, wall);
+  m.box(x, (top + 4) / 2, -8.15, 24, top - 4, 0.3, wall);
   for (const side of [-1, 1]) {
-    m.box(x + side * 12.15, 8, -2, 0.3, 16, 12, wall);
+    m.box(x + side * 12.15, top / 2, -2, 0.3, top, 12, wall);
     for (const door of [24, 32]) {
       m.box(door + side * 2.235, 2, -7.98, 0.07, 4, 0.08, brass, 1);
       m.box(door, 4.07, -8, 4.55, 0.14, 0.12, dark);
     }
   }
   m.add(new T.CylinderGeometry(12, 12, top, sides / 2, 1, true, -Math.PI / 2, Math.PI), x, top / 2, z, wall);
-  // A continuous coved foot and recessed joint follow the round wall.
-  // Shallow steps high in the shell carry the overhead equipment.
-  function lining(radius: number, upper: number, base: number, h: number, c: number, kind = 0) {
-    const profile = new T.CylinderGeometry(upper, radius, h, 144, 1, true, -Math.PI / 2, Math.PI);
-    m.add(profile, x, base + h / 2, z, c, kind);
-  }
-  lining(11.76, 11.86, 0, 0.26, dark);
-  lining(11.86, 11.86, 0.26, 0.09, brass, 1);
-  lining(11.86, 12, 0.35, 0.08, dark);
-  lining(12, 11.87, 10.05, 0.07, dark);
-  lining(11.87, 11.87, 10.12, 0.34, wall);
-  lining(11.87, 12, 10.46, 0.06, dark);
-  // The concrete shell closes around the optical axis. Keep the beam
-  // clear of the pupil supports at all emission angles.
+  m.add(
+    new T.CylinderGeometry(11.9, 11.76, 0.24, sides / 2, 1, true, -Math.PI / 2, Math.PI),
+    x,
+    0.12,
+    z,
+    dark,
+  );
   m.box(x, top + 0.15, z, 24, 0.3, 24, dark);
-  m.add(new T.CylinderGeometry(7.5, 12, 3, 192, 1, true), x, 14.5, z, dark);
-  ring(11.97, 0.055, 12.97, dark);
-  ring(7.5, 0.04, 15.92, brass);
-  for (const [rad, y, h, c] of [
-    [2.34, 15.68, 0.64, dark],
-    [1.44, 15.04, 0.8, wall],
-    [0.85, 14, 1.6, dark],
-    [0.68, 13.43, 0.44, brass],
-    [0.52, 13.26, 0.19, dark],
-  ] as const) {
-    m.add(new T.CylinderGeometry(rad, rad, h, 128), x, y, z, c, 1);
+  // The receiving plate is recessed in a flared ceramic light well.
+  // Glancing light from the rim reaches the short inner face first.
+  function sleeve(lo: number, hi: number, bottom: number, top: number, c: number, k: number) {
+    m.add(new T.CylinderGeometry(hi, lo, top - bottom, sides, 1, true), x, (top + bottom) / 2, z, c, k);
   }
-  // A baffled diffusing port samples the violet pump inside the
-  // instrument. The replay itself leaves through the larger objective.
-  m.add(new T.CylinderGeometry(0.137, 0.137, 0.035, 48), x + 0.56, 13.18, z, brass, 1);
-  m.add(new T.CircleGeometry(0.084, 48).rotateX(Math.PI / 2), x + 0.56, 13.16, z, 0x15151c, 5);
-  m.add(new T.CylinderGeometry(0.104, 0.104, 0.32, 48, 1, true), x + 0.56, 13.0, z, 0x171719, 1);
-  m.add(new T.RingGeometry(0.084, 0.106, 48).rotateX(Math.PI / 2), x + 0.56, 12.84, z, brass, 1);
-  ring(2.18, 0.065, 15.36, brass);
-  ring(2.04, 0.094, 15.4, 0x0c0c10);
-  ring(0.33, 0.032, lensY + 0.012, brass);
-  m.add(new T.CircleGeometry(0.301, 128).rotateX(Math.PI / 2), x, lensY, z, 0x333139, 4);
-  return m.mesh(material);
+  sleeve(12, 7.56, 6.25, height - 0.95, 0xb7ad9c, 8);
+  sleeve(7.56, 6.98, height - 0.95, height - 0.91, dark, 1);
+  sleeve(6.98, 5.55, height - 0.91, height, 0xcac5b9, 9);
+  ring(7.0, 0.045, height - 0.91, brass);
+  ring(7.52, 0.026, height - 0.95, brass);
+  ring(11.96, 0.052, 6.24, dark);
+  ring(imageRadius + 0.093, 0.032, height - 0.018, brass);
+  m.add(new T.CircleGeometry(imageRadius + 0.056, sides).rotateX(Math.PI / 2), x, height, z, dark, 4);
+  const assembly = m.mesh(material);
+  // The pane reflects at the walk surface. Refraction displaces the hardware below.
+  const cover = new T.Mesh(new T.PlaneGeometry(2 * half, 2 * length).rotateX(-Math.PI / 2), glazing);
+  cover.position.set(x, 0, z);
+  assembly.add(cover);
+  assembly.updateMatrixWorld(true);
+  return assembly;
 }
 
-const optics =
+// Sum successive incoherent reflections of the two faces, separately
+// for s and p. The image is sampled at the cover, never at the barrel.
+const windowFragment =
   extinction +
   `
-uniform sampler2D exposureMap;
-uniform highp sampler2DShadow shade;
-uniform float aperturePower,returnOpening,hazePhase,alignment;
-uniform highp sampler3D hazeCloud;
-uniform vec2 offsets[16];
-uniform bool hasShadow;
-uniform vec3 eye;
+centroid varying vec3 p;
+uniform sampler2D reflectedFloor;
+uniform mat4 projectionMatrix;
 uniform int pass;
-uniform vec4 bendPlane;
-const vec3 centre=vec3(${x}.,${bed},${z}.);
-const float H=${height},R=${imageRadius};
-const vec3 projector=centre+vec3(0.,H,0.);
-
-vec3 readout(vec2 uv,float mip){
-  return textureLod(exposureMap,uv,mip).rgb*aperturePower;
-}
-float visible(vec2 uv,float y,int i){
-  if(!hasShadow||y>3.5)return 1.;
-  vec2 tile=vec2(i%4,i/4);
-  uv-=offsets[i]*y/(2.*R*(H-y));
-  if(any(greaterThan(abs(uv-.5),vec2(.5))))return 1.;
-  return texture(shade,vec3((tile+clamp(uv,.00066,.99934))*.25,.97-.24*y-.0008));
-}
-float pupil(vec2 uv,float y){
-  if(!hasShadow)return 1.;
-  float sum=0.;
-  for(int i=0;i<16;i++)sum+=visible(uv,y,i);
-  return sum/16.;
-}
-
-vec2 density(vec3 q){
-  vec4 states=textureLod(hazeCloud,vec3(q.x/12.+.5,q.y/H,q.z/12.+.5),0.);
-  return mix(states.rb,states.ga,hazePhase);
-}
-
-// Irradiance at the inlay. The projector exit and mist above a visitor
-// can still be bright while the stone underneath is in full shadow.
-vec3 onStone(vec2 uv,vec3 site){
-  float path=length(vec3(0.,H,0.)-site);
-  float c=H/path;
-  return .43*readout(uv,0.)*pupil(uv,0.)*c*c*c*exp(-(dry+mist*density(site).y)*path);
-}
-`;
-
-// Store the reflected field separately from the emitted one. A blocked
-// detection cannot appear in the brass or illuminate the high shell.
-function stoneReturn(uniforms: Record<string, T.IUniform>) {
-  const target = new T.WebGLRenderTarget(512, 512, {
-    depthBuffer: false,
-    type: T.HalfFloatType,
-    generateMipmaps: true,
-    minFilter: T.LinearMipmapLinearFilter,
-  });
-  const image = new T.Mesh(
-    new T.PlaneGeometry(2, 2),
-    new T.ShaderMaterial({
-      uniforms,
-      depthTest: false,
-      depthWrite: false,
-      vertexShader: `void main(){gl_Position=vec4(position.xy,0.,1.);}`,
-      fragmentShader:
-        'uniform sampler2D grain;\n' +
-        optics +
-        finishes +
-        `
-    void main(){
-      vec2 uv=gl_FragCoord.xy/512.;
-      vec2 point=(uv-.5)*2.*R;
-      Finish surface=limestone(centre.xz+point,vec2(2.36,1.58),.42,0.);
-      vec3 albedo=vec3(${new T.Color(limestoneColour).toArray().join(',')})*surface.colour;
-      float radius=length(point);
-      float edge=smoothstep(${plugRadius}-.011,${plugRadius}+.011,radius)*(1.-smoothstep(R-.011,R+.011,radius));
-      gl_FragColor=vec4(albedo*onStone(uv,vec3(point.x,0.,point.y))*edge,1.);
-    }`,
-    }),
-  );
-  image.frustumCulled = false;
-  const camera = new T.OrthographicCamera();
-  function update(renderer: T.WebGLRenderer) {
-    renderer.setRenderTarget(target);
-    renderer.render(image, camera);
-  }
-  return { texture: target.texture, update };
-}
-
-const beam =
-  optics +
-  `
-// Clip the sightline against the finite cone. Integrate the projected
-// image at its perspective coordinate, with the same shadow as the stone.
-vec3 volume(vec3 ro,vec3 dir,float limit,inout vec3 surfaceLight){
-  vec3 a=ro-centre;
-  // The illuminated envelope flares from the edge of the exit pupil.
-  float b=(R-.30)/H;
-  float top=H-a.y+.30/b;
-  float A=dot(dir.xz,dir.xz)-b*b*dir.y*dir.y;
-  float B=dot(a.xz,dir.xz)+b*b*top*dir.y;
-  float C=dot(a.xz,a.xz)-b*b*top*top;
-  float disc=B*B-A*C;
-  if(disc<=0.)return vec3(0.);
-  float r=sqrt(disc);
-  float near=0.,far=limit;
-  if(abs(A)<.000001){
-    if(B>0.)far=min(far,-C/(2.*B));
-    else near=max(near,-C/(2.*B));
-  }else if(A>0.){
-    near=max(near,(-B-r)/A);far=min(far,(-B+r)/A);
-  }else if(dir.y>0.)far=min(far,(-B+r)/A);
-  else near=max(near,(-B-r)/A);
-  if(dir.y>.00001)far=min(far,(H-a.y)/dir.y);
-  if(dir.y<-.00001)near=max(near,(H-a.y)/dir.y);
-  if(near>=far)return vec3(0.);
-  float stepSize=(far-near)/80.;
-  float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-  vec3 sum=vec3(0.);
-  float tau=0.;
-  for(int i=0;i<80;i++){
-    float t=near+(float(i)+jitter)*stepSize;
-    vec3 q=a+dir*t;
-    float f=max(.01,1.-q.y/H);
-    vec2 uv=.5+q.xz/(2.*R*f);
-    float footprint=max(.001,stepSize*length(dir.xz+(uv-.5)*2.*b*dir.y)/f);
-    // Defocus a cone of rays from the 60 cm pupil to a single site.
-    float diameter=.6*(1.-f)/f;
-    float mip=clamp(log2(max(footprint*.66,diameter*.74)*768./(2.*R)),1.,9.);
-    vec2 fog=density(q);
-    float aerosol=fog.x;
-    tau+=mist*aerosol*stepSize;
-    if(aperturePower==0.)continue;
-    // Estimate the fractional pupil covered at the outside of the cone.
-    float halfWidth=.3*(1.-f);
-    float edge=1.-smoothstep(-halfWidth-.001,halfWidth+.001,length(q.xz)-R*f);
-    float light=visible(uv,q.y,i%16)*edge;
-    float path=length(q-vec3(0.,H,0.));
-    float phase=1.+1.8*pow(max(0.,dot(dir,(vec3(0.,H,0.)-q)/path)),6.);
-    float scattered=.0007+.019*aerosol;
-    sum+=readout(uv,mip)*light*phase*scattered*exp(-tau-dry*(t+path)-mist*path*fog.y)/(f*f+.009);
-  }
-  surfaceLight*=exp(-tau);
-  return sum*stepSize;
-}
-`;
-
-// Integrate air once per sightline, up to whichever surface the camera
-// actually sees. A ray across the court can end in either corridor.
-// The smaller buffer resolves aerial scatter, while the projected
-// image on stone and all shadow edges retain full screen resolution.
-function volumePass(uniforms: Record<string, T.IUniform>) {
-  const film = new T.WebGLRenderTarget(1, 1, {
-    depthBuffer: false,
-    type: T.HalfFloatType,
-    generateMipmaps: true,
-    minFilter: T.LinearMipmapLinearFilter,
-  });
-  const axis = { value: new T.Matrix3() };
-  const viewScale = new T.Matrix3();
-  const clipping = { value: new T.Vector2() };
-  const cameraDepth = { value: null as T.DepthTexture | null };
-  const rays = new T.Mesh(
-    new T.PlaneGeometry(2, 2),
-    new T.ShaderMaterial({
-      uniforms: { ...uniforms, axis, clipping, cameraDepth },
-      vertexShader: `
-    varying vec2 coord;
-    void main(){coord=.5*position.xy+.5;gl_Position=vec4(position.xy,0.,1.);}`,
-      fragmentShader:
-        beam +
-        cameraRange +
-        `
-    varying vec2 coord;
-    uniform mat3 axis;
-    void main(){
-      vec3 ray=axis*vec3(2.*coord-1.,-1.);
-      float limit=metres(texture2D(cameraDepth,coord).r)*length(ray);
-      vec3 transmittance=vec3(1.);
-      vec3 scattered=volume(eye,normalize(ray),limit,transmittance);
-      gl_FragColor=vec4(scattered,transmittance.r);
-    }`,
-    }),
-  );
-  const flat = new T.OrthographicCamera();
-  return (renderer: T.WebGLRenderer, camera: T.PerspectiveCamera, frame: T.WebGLRenderTarget) => {
-    film.setSize(Math.ceil(frame.width / 2), Math.ceil(frame.height / 2));
-    clipping.value.set(camera.near, camera.far);
-    cameraDepth.value = frame.depthTexture;
-    const lens = camera.projectionMatrix.elements;
-    axis.value
-      .setFromMatrix4(camera.matrixWorld)
-      .multiply(viewScale.set(1 / lens[0]!, 0, 0, 0, 1 / lens[5]!, 0, 0, 0, 1));
-    renderer.setRenderTarget(film);
-    renderer.render(rays, flat);
-    return film.texture;
-  };
-}
+void main(){
+  if(pass==1)discard;
+  float c=max(.001,normalize(cameraPosition-p).y);
+  float t=sqrt(1.-(1.-c*c)/2.3104);
+  vec2 a=vec2(c-1.52*t,1.52*c-t)/vec2(c+1.52*t,1.52*c+t);
+  float f=dot(a*a/(1.+a*a),vec2(1.));
+  vec4 clip=projectionMatrix*viewMatrix*vec4(p,1.);
+  vec2 uv=clip.xy/clip.w*.5+.5;
+  vec3 reflected=textureLod(reflectedFloor,vec2(1.-uv.x,uv.y),.9).rgb;
+  gl_FragColor=vec4(reflected*clearPath(distance(p,cameraPosition)),f);
+}`;
 
 const shader =
-  beam +
+  extinction +
   finishes +
   `
-uniform sampler2D returnMap;
+uniform mat4 projectionMatrix;
+uniform sampler2D reflectedFloor,exposureMap;
+uniform float returnOpening,alignment,aperturePower,pumpPower;
+uniform int pass;
+uniform float gainSetting;
+varying float displacement;
+uniform vec3 eye;
+uniform vec4 bendPlane;
 centroid varying vec3 p;
 varying vec3 n;
 varying vec4 surface;
+const vec3 centre=vec3(${x}.,0.,${z}.);
+const float H=${height},R=${imageRadius};
+const vec3 violet=vec3(${colour(pump)
+    .toArray()
+    .map((c) => Math.max(0, c))
+    .join(',')});
 vec3 aperture(vec3 opening,vec3 normal,float area){
   vec3 d=opening-p;
   return vec3(max(0.,dot(normal,normalize(d)))*area/(dot(d,d)+area));
 }
+// Transfer from detector values to radiance is applied at the panel,
+// never along a ray in the room. Keep single sites below saturation.
+const float panelGain=.32;
+vec3 plate(vec2 uv){
+  return panelGain*texture2D(exposureMap,uv).rgb*aperturePower;
+}
+vec3 glassImage(vec3 point,float mip){
+  vec4 clip=projectionMatrix*viewMatrix*vec4(point,1.);
+  vec2 uv=clip.xy/clip.w*.5+.5;
+  return textureLod(reflectedFloor,vec2(1.-uv.x,uv.y),mip).rgb;
+}
 void main(){
-  if(pass==1&&p.y<=.001)discard;
+  int kind=int(surface.w+.5);
+  if(pass==1 && p.y<=.001)discard;
   vec3 start=cameraPosition;
   if(pass==6||pass==7)start=mix(start,p,clamp(-dot(bendPlane,vec4(start,1.))/dot(p-start,bendPlane.xyz),0.,1.));
   if(pass==1)start=mix(start,p,-start.y/(p.y-start.y));
   vec3 v=p-centre;
   float radius=length(v.xz);
   vec3 normal=normalize(n)*(gl_FrontFacing?1.:-1.);
-  int kind=int(surface.w+.5);
+  vec3 view=normalize(cameraPosition-p);
   vec2 st=p.xz;
   if(abs(normal.y)<.6)st=abs(normal.x)>.7?p.zy:p.xy;
   if(p.z>4.&&radius>11.8)st=vec2(12.*atan(v.x,v.z),p.y);
-  Finish stone=limestone(st,vec2(2.36,1.58),.42,kind==2||kind==3?0.:1.);
-  if(kind==1)stone=bronze(st);
+  if(kind==8||kind==9)st=vec2(8.*atan(v.x,v.z),length(vec2(radius-R,H-v.y)));
+  Finish stone=limestone(st,vec2(2.36,1.58),.42,kind==0?1.:0.);
+  if(kind==1||kind==11)stone=bronze(st);
   normal=relief(p,normal,stone.height);
   vec3 albedo=surface.rgb*stone.colour;
-  if(kind==3){
-    float angle=atan(v.x,v.z);
-    float joints=min(abs(fract((radius-5.72)/1.535+.5)-.5)*1.535,abs(fract(angle*7.63944+.5)-.5)*radius*.1309);
-    albedo*=.57+.43*smoothstep(.002,.009+fwidth(radius),joints);
+  vec3 light=vec3(.018,.021,.029);
+  if(kind==8||kind==9){
+    float angle=atan(v.x,v.z)*15.2788745;
+    float seam=abs(fract(angle+.5)-.5);
+    float aa=fwidth(angle);
+    float edge=1.-smoothstep(.006,.009+min(.25,aa),seam);
+    albedo*=1.-edge*.72;
   }
-  vec3 spill=readout(vec2(.5),10.);
-  // Diffuse return from the projected field and the two real passages.
-  vec3 light=vec3(.021,.026,.037);
   light+=vec3(.32,.44,.68)*aperture(vec3(32.,2.,-8.3),normal,5.)*1.1;
   light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening*alignment);
-  // Sixteen Lambertian patches from the current image. Integrate
-  // both cosines and the projected solid angle of each patch.
-  if(v.y>.01&&aperturePower>0.){
+  // Integrate the same measured field over sixteen patches. A
+  // Lambertian emitter sends power into the lower hemisphere only.
+  if(p.y<H-.01&&aperturePower>0.){
     float size=R*.5;
     float area=size*size/3.141593;
     for(int i=0;i<16;i++){
       ivec2 tile=ivec2(i%4,i/4);
       vec2 at=(vec2(tile)-1.5)*size;
-      vec3 ray=vec3(at.x,0.,at.y)-v;
+      vec3 ray=vec3(at.x,H,at.y)-v;
       float distance2=dot(ray,ray);
-      float angles=max(0.,dot(normal,ray))*v.y/distance2;
-      vec3 radiance=texelFetch(returnMap,tile,7).rgb;
+      float angles=max(0.,dot(normal,ray))*ray.y/distance2;
+      vec3 radiance=textureLod(exposureMap,(vec2(tile)+.5)/4.,8.).rgb*panelGain*aperturePower;
       light+=radiance*angles*area/(distance2+area)*clearPath(sqrt(distance2));
     }
   }
-  float occ=1.-.53*exp(-3.3*length(p-eye+vec3(0.,1.62,0.)));
+  float occ=1.-.6*exp(-3.3*length(p-eye+vec3(0.,1.62,0.)));
   vec3 color=light*albedo*occ;
-  if(kind==2){
-    vec2 uv=.5+v.xz/(2.*R);
-    if(radius<R){
-      color+=albedo*onStone(uv,v);
-    }
-  }
-  if(kind==1&&v.y>.01){
-    // Reflected image of the projection in brushed metal. Trace down
-    // to the actual screen and widen the footprint with roughness.
-    vec3 incoming=reflect(normalize(p-cameraPosition),normal);
-    if(incoming.y<-.01){
-      float t=-v.y/incoming.y;
-      vec2 hit=v.xz+t*incoming.xz;
-      if(length(hit)<R){
-        float mip=clamp(log2(512.*t*stone.roughness*stone.roughness/(2.*R)),1.,9.);
-        color+=.64*albedo*textureLod(returnMap,.5+hit/(2.*R),mip).rgb*clearPath(t);
-      }
-    }
-  }
-  if(kind==1&&v.y<.03&&radius<.27){
-    // The survey plug is brass, recessed in the centre of the stone.
-    color+=light*albedo*(.6+1.3*pow(1.-abs(dot(normal,normalize(cameraPosition-p))),4.));
-  }
-  if(kind==5){
-    color+=max(vec3(0.),vec3(${colour(pump).toArray().join(',')}))*aperturePower*7.;
-  }
   if(kind==4){
-    vec2 aim=(cameraPosition-centre).xz*(H/(projector.y-cameraPosition.y));
-    vec2 uv=.5+aim/(2.*R);
-    color+=spill*.22;
-    if(length(aim)<R)color+=readout(uv,3.)*12.;
+    vec2 uv=.5+v.xz/(2.*R);
+    // Tiled black detector glass around the illuminated part of the readout.
+    vec2 gap=abs(fract(v.xz/.54+.5)-.5);
+    vec2 w=min(vec2(.49),fwidth(v.xz)/.54);
+    vec2 seam=1.-smoothstep(vec2(.0),.005+w,gap);
+    color=.031*light+plate(uv)*(1.-.25*max(seam.x,seam.y));
   }
-  vec3 delta=p-start;
-  float dist=length(delta);
-  color*=clearPath(dist);
-  if(pass!=0){
-    vec3 beam=volume(start,normalize(delta),dist,color);
-    color+=beam;
-  }
-  gl_FragColor=vec4(color,1.);
-}`;
+  if(kind==3){
 
-export function projectionCourt(shared: Record<string, T.IUniform>, person: T.Group) {
-  const projection = coincidences(person);
-  const air = entrainment();
+    float d=100.;
+    const float tracks[6]=float[6](${tracks.map((t) => t.toFixed(1)).join(',')});
+    for(int i=0;i<6;i++)if(abs(radius-tracks[i])<abs(d))d=radius-tracks[i];
+    float seam=abs(d);
+    float footprint=max(.0006,fwidth(radius));
+    float f=.088+.86*pow(1.-abs(view.y),5.);
+    vec3 shine=glassImage(p,1.2);
+    color=mix(color,shine,f);
+    // Integrate over the part of a rounded brass shoulder covered
+    // by this pixel. At the far side one pixel may span both lips.
+    if(seam<.05+.5*footprint){
+      float a=max(-.05,d-.5*footprint), b=min(.05,d+.5*footprint);
+      vec2 radial=v.xz/max(.01,radius);
+      vec3 metal=vec3(0.);
+      for(int j=0;j<12;j++){
+        float at=mix(a,b,(float(j)+.5)/12.);
+        if(abs(at)<.006)continue;
+        float slope=at/.12;
+        vec3 N=normalize(vec3(radial.x*slope,1.,radial.y*slope));
+        vec3 reflected=reflect(-view,N);
+        vec2 field=(v.xz+reflected.xz*(H/max(.01,reflected.y)))/(2.*R);
+        vec3 spec=vec3(0.);
+        if(length(field)<.5&&reflected.y>0.){
+          spec=textureLod(exposureMap,.5+field,6.).rgb*panelGain*aperturePower*clearPath(H/reflected.y);
+        }
+        metal+=(light*.4+spec*.68)*vec3(.85,.58,.25);
+      }
+      color=mix(color,metal/12.,clamp((b-a)/footprint,0.,1.));
+    }
+  }
+  if(p.y<-.01){
+    // Within the sealed cassette, only the actual pump travels a
+    // luminous line. Limit the integral to the gap before the crystal.
+    view=normalize(cameraPosition-p-vec3(0.,displacement,0.));
+    vec3 d=-view;
+    vec3 start= v+view*(-v.y/max(.0001,view.y));
+    vec2 b=start.xy-vec2(0.,${well.axis});
+    float t=clamp(-dot(b,d.xy)/max(.0001,dot(d.xy,d.xy)),0.,length(v-start));
+    float zz=start.z+t*d.z;
+    float a=length(b+t*d.xy);
+    float width=max(.0025,length(fwidth(v))*.4);
+    float beam=exp(-a*a/(width*width))*.0025/width*step(-.82,zz)*step(zz,.061);
+    float spill=1./(1.+330.*dot(v.xy-vec2(0.,${well.axis}),v.xy-vec2(0.,${well.axis})));
+    float power=zz<${well.stop}?1.:gainSetting;
+    float localPower=v.z<${well.stop}?1.:gainSetting;
+    color=light*albedo*.92+violet*pumpPower*(beam*8.*power+(spill*3.4+.12)*albedo*localPower+
+      (kind==7?1.6*localPower:0.));
+  }
+  gl_FragColor=vec4(color*clearPath(length(p-start)),1.);
+}`;
+export function detectorVault(shared: Record<string, T.IUniform>) {
+  const readout = coincidences();
   const returnOpening = { value: 0 };
-  const uniforms = {
-    ...shared,
-    ...projection.local,
-    hazeCloud: { value: air.texture },
-    hazePhase: air.alpha,
-    returnOpening,
-  };
-  const field = stoneReturn(uniforms);
   const material = new T.ShaderMaterial({
-    vertexShader,
+    vertexShader:
+      'varying float displacement;\n' +
+      vertexShader.replace(
+        'p=world.xyz;',
+        `p=world.xyz;
+    displacement=0.;
+    if(world.y<0. && cameraPosition.y>0.){
+      // Apparent depth of an object seen through the parallel cover.
+      float rise=0.;
+      for(int k=0;k<3;k++){
+        vec3 view=normalize(cameraPosition-world.xyz-vec3(0.,rise,0.));
+        rise=${well.glass}*(1.-view.y/sqrt(1.52*1.52-1.+view.y*view.y));
+      }
+      displacement=rise;
+      world.y+=rise;
+    }`,
+      ),
     fragmentShader: 'uniform sampler2D grain;\n' + shader,
-    uniforms: { ...uniforms, returnMap: { value: field.texture } },
+    uniforms: { ...shared, ...readout.local, returnOpening },
     side: T.DoubleSide,
   });
-  const group = structure(material);
-  let darkField = false;
+  const glazing = new T.ShaderMaterial({
+    vertexShader,
+    fragmentShader: windowFragment,
+    uniforms: shared,
+    transparent: true,
+    depthWrite: false,
+  });
+  const group = structure(material, glazing);
   return {
+    ...readout,
     group,
     material,
-    scatter: volumePass(material.uniforms),
-    prepare(renderer: T.WebGLRenderer) {
-      projection.prepare(renderer);
-      // When the projector is parked the screen field stays black.
-      // Keep that texture valid in the passages and after a context reset.
-      const dark = projection.local.aperturePower.value === 0;
-      if (!dark || !darkField) field.update(renderer);
-      darkField = dark;
-    },
-    invalidate() {
-      projection.invalidate();
-      darkField = false;
-    },
-    advance(dt: number, x: number, z: number) {
-      if ((x > 15 && z > -36) || returnOpening.value > 0) air.update(dt);
-      return projection.advance(dt, x, z);
-    },
     setOpening(gap: number) {
       returnOpening.value = gap / 2.24;
     },

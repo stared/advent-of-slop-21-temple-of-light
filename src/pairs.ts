@@ -10,7 +10,7 @@ export const imageRadius = 5.5;
 export const siteSigma = 0.055;
 // Each arm measures propagation angle and wavelength. Rectify both
 // to the same transverse momentum scale (metres per cycle/µm) for
-// projection. The optical axes and the zero of the replay coincide.
+// display. The optical axes and the zero of the replay coincide.
 export const scale = 29.2;
 export const windowNm = [475, 684] as const;
 const lower = (daughter * 1000) / windowNm[1] - 1;
@@ -107,7 +107,7 @@ function choose(table: Mode[], u: number) {
 
 // One temporal mode per sampled cell. The two arms have the same
 // geometric occupation. A Gaussian pump gives a finite spread to the
-// sum of the transverse momenta. Project a replay of paired detections.
+// sum of the transverse momenta. Display a replay of paired detections.
 export function pairSource(table: Mode[], random = Math.random) {
   return (occupation: number): Pair => {
     const { signal, idler, q } = choose(table, random());

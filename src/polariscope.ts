@@ -205,3 +205,15 @@ vec3 transmission(vec3 from,vec3 to,out vec3 front){
   return .00045+.35*max(intensity,vec3(0.));
 }
 `;
+
+// A level contact holds the relay while the inlet is open. Leave the
+// full walk back to the reflecting pool even when the panel called for water.
+export function panelRelay() {
+  let remaining = 0;
+  return (dt: number, atPanel: boolean, full: boolean) => {
+    const click = atPanel && remaining === 0;
+    if (atPanel) remaining = 24;
+    else if (full) remaining = Math.max(0, remaining - dt);
+    return { click, on: remaining > 0 };
+  };
+}

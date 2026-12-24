@@ -1,3 +1,4 @@
+import { valve } from './cistern.ts';
 import { closedEdge, well } from './oculus.ts';
 import { tilt } from './sun.ts';
 import { poolMesh } from './basin.ts';
@@ -445,6 +446,16 @@ export function build(mat: T.Material) {
     }
   }
   const floor = batch(mat);
+  // A single movable stone across the walk. Its two bronze push rods
+  // end at the continuous line of feed slots on either side.
+  box(0, 0.015, valve.z, valve.width, 0.03, valve.length, iron, 1);
+  box(0, 0.031, valve.z, valve.width - 0.06, 0.005, valve.length - 0.06, 0x998e78, 8);
+  for (const s of [-1, 1]) {
+    box(0, 0.034, valve.z + s * 0.49, valve.width, 0.006, 0.034, bronze, 1);
+    box(s * 1.67, 0.035, valve.z, 0.045, 0.009, 1.02, bronze, 1);
+  }
+  const keyStone = batch(mat);
+  architecture.add(keyStone);
   // One short section of the outer bank bridges the coping. A tread
   // and a narrow, partly immersed shoe travel vertically together.
   box(paddle.x, 0.014, paddle.z, paddle.tread, 0.028, paddle.length, iron, 1);
@@ -509,6 +520,7 @@ export function build(mat: T.Material) {
     diaphragm,
     plate,
     plunger,
+    keyStone,
     floor,
     wall,
     doors,

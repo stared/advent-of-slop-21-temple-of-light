@@ -21,8 +21,8 @@ import {
   transverse,
   windowNm,
 } from '../src/pairs.ts';
-import { acquire, cells, duration, exposureClock, frameAt, singleShot } from '../src/coincidences.ts';
-import { airflow, entrainment } from '../src/entrainment.ts';
+import { acquire, cells, exposures, transmission, exposureClock, singleShot } from '../src/coincidences.ts';
+import { court, tracks } from '../src/courtPlan.ts';
 
 const table = modes();
 function close(actual, expected, tolerance = 1e-10) {
@@ -120,108 +120,103 @@ test('empty exposures are skipped without changing thermal multiplicity in occup
   }
 });
 
-test('the first exposure waits at the entrance and advances independently of frame rate', () => {
+test('the two entrances sustain the long exposure until a visitor walks inward', () => {
+  for (const x of [24, 32]) {
+    const tick = exposureClock();
+    assert.equal(tick(80, x, -13).light, 0);
+    assert.equal(tick(80, x, -9).light, 1);
+    assert.equal(tick(150, x, -6).station, -1);
+    assert.equal(tick(2, 32, -20).light, 0);
+  }
+});
+test('the rings select the same gains in either direction at every cadence', () => {
   for (const fps of [20, 60, 144]) {
     const tick = exposureClock();
-    assert.equal(tick(80, 32, -13).light, 0);
-    assert.equal(tick(80, 32, -9).light, 1);
-    for (let i = 0; i < fps * 7; i++) tick(1 / fps, 32, -6);
-    const frame = tick(0, 32, -6);
-    assert.equal(frame.id, 0);
-    close(frame.light, 1);
-    assert.equal(tick(1, 32, -20).light, 0);
-    assert.equal(tick(1, 32, -9).id, -1);
-  }
-});
-
-test('each replay fades, becomes sparse, and ends in isolated simultaneous detections', () => {
-  let previous = Infinity;
-  const shots = new Set();
-  let singles = 0;
-  for (let i = 0; i < duration * 100; i++) {
-    const frame = frameAt(i / 100);
-    assert.ok(frame.light >= 0 && frame.light <= 1);
-    if (frame.id < 0 || shots.has(frame.id)) continue;
-    assert.ok(frame.occupation <= previous);
-    previous = frame.occupation;
-    shots.add(frame.id);
-    assert.ok(frame.light < 0.01);
-    if (frame.occupation < 0.0001) {
-      const events = acquire(table, frame.id, frame.occupation);
-      assert.equal(events.length, 1);
-      assert.equal(events[0].count, 1);
-      assert.deepEqual(acquire(table, frame.id, frame.occupation), events);
-      singles++;
+    tick(3, 32, -9);
+    const visit = (i) => {
+      const z = court.z - (tracks[i] ?? 11) + 0.4;
+      for (let f = 0; f < fps; f++) tick(1 / fps, court.x, z);
+      const frame = tick(0, court.x, z);
+      assert.equal(frame.station, i);
+      assert.equal(frame.occupation, exposures[i]?.occupation ?? 0);
+      assert.equal(frame.release, i === tracks.length - 1);
+      return frame;
+    };
+    for (let i = 0; i < tracks.length; i++) {
+      const first = visit(i);
+      assert.equal(first.light, 1);
+      const next = tick(exposures[i].period + 0.08, 32, court.z - tracks[i] + 0.4);
+      assert.equal(next.id, first.id + 1);
+      assert.equal(next.station, i);
     }
+    for (let i = tracks.length - 2; i >= -1; i--) visit(i);
   }
-  assert.equal(singles, 8);
-  assert.equal(frameAt(duration - 1).light, 0);
-  assert.equal(frameAt(duration + 10).id, 100);
 });
-
-test('air turns up from the supply without crossing the stone or creating net flow', () => {
-  const h = 0.0001;
-  for (const q of [
-    [0.5, 0.4, -1],
-    [3, 4, 2],
-    [-1, 11, 1],
-  ]) {
-    const divergence = q.reduce((sum, _, i) => {
-      const a = q.slice(),
-        b = q.slice();
-      a[i] += h;
-      b[i] -= h;
-      return sum + (airflow(...a)[i] - airflow(...b)[i]) / (2 * h);
-    }, 0);
-    close(divergence, 0, 1e-8);
-  }
-  assert.equal(airflow(5, 0, 0)[1], 0);
-  assert.ok(airflow(5, 0.1, 0)[0] < 0 && airflow(0, 1, 0)[1] > 0);
-  const air = entrainment();
-  const data = air.texture.image.data;
-  const initial = data.slice();
-  air.update(0.2);
-  close(air.alpha.value, 0.25);
-  for (let i = 0; i < data.length; i += 2) assert.equal(data[i], initial[i + 1]);
-  assert.ok(data.some((x, i) => i % 4 === 3 && x > 0));
-});
-
-test('the reflected projection finishes on a dark frame without vanishing at a doorway', () => {
+test('small movements along a joint do not switch gains', () => {
   const tick = exposureClock();
-  tick(3, 32, -9);
-  tick(1, 32, -6);
-  assert.equal(tick(0.01, 15.01, -11).light, 1);
-  assert.equal(tick(0.01, 14.99, -11).light, 1);
-  assert.equal(tick(0.01, 9, -11).light, 1);
-  for (let i = 0; i < duration * 60; i++) tick(1 / 60, 9, -11);
-  assert.equal(tick(0.01, 9, -11).light, 0);
-  assert.equal(tick(3, 24, -9).light, 1);
-  assert.ok(Math.abs(tick(0.5, 32, -17).light - 0.5) < 1e-6);
-  assert.equal(tick(0.5, 32, -17).light, 0);
+  tick(3, 32, -7);
+  for (let i = 0; i < tracks.length; i++) {
+    const z = court.z - tracks[i];
+    assert.equal(tick(0.6, 32, z + 0.02).station, i - 1);
+    assert.equal(tick(0.6, 32, z + 0.06).station, i);
+    assert.equal(tick(0.6, 32, z - 0.02).station, i);
+  }
+});
+test('every selected last exposure is one complete pair, reproducible by frame id', () => {
+  for (let i = 0; i < 256; i++) {
+    const gain = exposures.at(-1).occupation;
+    const events = acquire(table, i, gain);
+    assert.deepEqual(acquire(table, i, gain), events);
+    assert.equal(events.length, 1);
+    const [{ a, b, count }] = events;
+    assert.equal(count, 1);
+    assert.ok(a.lambda < daughter && b.lambda > daughter);
+    close(1 / a.lambda + 1 / b.lambda, 1 / pump);
+  }
+});
+test('the shortcut releases once from either the visitor tread or remote control', () => {
+  for (const x of [24, 32]) {
+    const gate = eastGate();
+    let starts = 0,
+      stops = 0;
+    for (let i = 0; i < 600; i++) {
+      const event = gate(1 / 60, x, -9, x === 32);
+      starts += +event.release;
+      stops += +event.settle;
+    }
+    assert.equal(starts, 1);
+    assert.equal(stops, 1);
+  }
 });
 
-test('after the final pair the gate travels entirely in darkness, and the tread can release it earlier', () => {
-  for (const fps of [30, 60, 120]) {
-    for (const early of [false, true]) {
-      const gate = eastGate();
-      let opens = 0,
-        stops = 0,
-        released = -1;
-      for (let i = 0; i < 2 * duration * fps; i++) {
-        const time = i / fps;
-        const frame = frameAt(time);
-        const tread = early && time > 4 && time < 5;
-        const side = gate(1 / fps, tread ? 24 : 32, tread ? -9 : 4, frame.release);
-        if (side.release) {
-          opens++;
-          released = time;
-        }
-        if (side.settle) stops++;
-        if (!early && opens > 0 && stops === 0) assert.equal(frame.light, 0);
+test('the adjustable stop transmits the pump field that corresponds to each occupation', () => {
+  let last = Infinity;
+  for (const { occupation } of exposures) {
+    const value = transmission(occupation);
+    assert.ok(value < last && value > 0 && value <= 1);
+    const field = Math.sqrt(value) * Math.asinh(Math.sqrt(exposures[0].occupation));
+    close(Math.sinh(field) ** 2, occupation);
+    last = value;
+  }
+});
+
+test('running across the rings skips intermediate shots without flashing or queuing them', () => {
+  for (const fps of [20, 30, 60, 144]) {
+    const tick = exposureClock();
+    tick(3, 32, -9);
+    const changes = [];
+    let id = -1;
+    for (let i = 0; i < fps * 4; i++) {
+      const frame = tick(1 / fps, 32, Math.min(4, -6 + (3.95 * i) / fps));
+      if (frame.id !== id) {
+        changes.push(i / fps);
+        id = frame.id;
       }
-      assert.equal(opens, 1);
-      assert.equal(stops, 1);
-      assert.ok(early ? released < 5 : released > 60);
     }
+    assert.ok(changes.length >= 2 && changes.length <= 4);
+    for (let i = 1; i < changes.length; i++) assert.ok(changes[i] - changes[i - 1] >= 0.78);
+    const held = tick(0.1, 32, 4);
+    assert.equal(held.station, 5);
+    assert.equal(held.light, 1);
   }
 });

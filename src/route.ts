@@ -84,7 +84,7 @@ export const bridgeX = 32;
 export const doorWidth = 2.2;
 export const stairX = 24;
 // Set the return mirror to bisect the actual two sightlines. At eye
-// height the axis through the first sunbeam and that of the projector
+// height the axis through the first sunbeam and that of the source under glass
 // see each other. The player slides along this same silvered face.
 export const homePlate = (() => {
   const x = 23.5,

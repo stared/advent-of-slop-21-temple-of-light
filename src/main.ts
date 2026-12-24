@@ -1,17 +1,18 @@
+import { supply } from './cistern.ts';
 import { depthFirst } from './occlusion.ts';
-import { projectionCourt } from './court.ts';
+import { detectorVault } from './court.ts';
 import { ground } from './courtPlan.ts';
 import { sheet } from './scan.ts';
-import { paddle, wavemaker } from './wake.ts';
+import { depth, paddle, wavemaker } from './wake.ts';
 import { well, segment, closedEdge } from './oculus.ts';
 import { angleMirrors } from './return.ts';
 import { visitor } from './visitor.ts';
 import { lanternShadows } from './lanterns.ts';
-import { delayTable, panelX, frontExtent } from './polariscope.ts';
+import { delayTable, panelX, frontExtent, panelRelay } from './polariscope.ts';
 import { mirrorCamera, reflectPatch, floorRows, reflectedRegion } from './mirror.ts';
 import { rainbow } from './bow.ts';
 import { foldedFootprint, foldNormal, bend, reveal, facePoint, fold, axisZ } from './crossing.ts';
-import { causticMap } from './basin.ts';
+import { causticMap, bedBounce } from './basin.ts';
 import { vision } from './vision.ts';
 import { circulation } from './air.ts';
 import { solarShadows } from './sun.ts';
@@ -36,7 +37,7 @@ import {
 } from './route.ts';
 import { arrival, stride, walker, walkSpeed, runSpeed } from './motion.ts';
 import { acoustics } from './sound.ts';
-import { optics, fragmentShader, hallVertex, dustVertex, dustFragment } from './light.ts';
+import { optics, solarBed, fragmentShader, hallVertex, dustVertex, dustFragment } from './light.ts';
 
 const renderer = new T.WebGLRenderer({ powerPreference: 'high-performance' });
 const canvas = renderer.domElement;
@@ -50,6 +51,7 @@ const bounceView = target();
 const origin = new T.Vector3();
 const cornerView = target(),
   floorView = target(),
+  risingView = target(),
   wallView = target(),
   angleMaps = angleMirrors.map(target),
   foldMap = target(),
@@ -62,7 +64,7 @@ const samples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SA
 frame.samples = samples?.includes(4) ? 4 : samples?.includes(2) ? 2 : 0;
 glassView.samples = frame.samples;
 frame.depthTexture = new T.DepthTexture(1, 1);
-for (const view of [floorView, bounceView]) {
+for (const view of [floorView, risingView, bounceView]) {
   view.texture.generateMipmaps = true;
   view.texture.minFilter = T.LinearMipmapLinearFilter;
 }
@@ -82,11 +84,14 @@ grain.needsUpdate = true;
 const air = circulation();
 const highAir = circulation(true);
 const pool = wavemaker();
+const fill = supply();
 const footprint = foldedFootprint(sunlight, sheet.z);
 const uniforms = {
   footprint: { value: new T.Vector4(0, 0, sheet.z, 0) },
   wake: { value: pool.texture },
   waterLevel: { value: 0 },
+  fillLevel: { value: -depth },
+  silverOpen: { value: 0 },
   disturbed: { value: false },
   delay: { value: delayTable() },
   reflectedGlass: { value: null as T.Texture | null },
@@ -97,6 +102,9 @@ const uniforms = {
   angleSouth: { value: null as T.Texture | null },
   bendPlane: { value: new T.Vector4() },
   foldView: { value: null as T.Texture | null },
+  risingImage: { value: null as T.Texture | null },
+  reflectionLevel: { value: 0 },
+  indirectBed: { value: null as T.Texture | null },
   bed: { value: null as T.Texture | null },
   slopes: { value: sunlight },
   eclipse: { value: new T.Vector4(0, 0, 0, 0) },
@@ -121,9 +129,23 @@ const uniforms = {
   eye: { value: camera.position },
 };
 const bath = causticMap(uniforms, optics);
+const diffuse = bedBounce(uniforms, solarBed);
+const waterPlane = new T.Vector3();
 const mat = new T.ShaderMaterial({ vertexShader: hallVertex, fragmentShader, uniforms });
-const { hall, architecture, screen, setSlide, setStop, plunger, floor, wall, doors, northDoors, eastDoors } =
-  build(mat);
+const {
+  hall,
+  architecture,
+  screen,
+  setSlide,
+  setStop,
+  plunger,
+  keyStone,
+  floor,
+  wall,
+  doors,
+  northDoors,
+  eastDoors,
+} = build(mat);
 const { person, place } = visitor(mat);
 let legAngle = 0;
 const lanterns = lanternShadows(person);
@@ -166,7 +188,7 @@ const dust = new T.Points(
   }),
 );
 hall.add(dust);
-const observatory = projectionCourt(dustUniforms, person);
+const observatory = detectorVault(dustUniforms);
 hall.add(observatory.group);
 const wing = north(dustUniforms, person);
 hall.add(wing.group);
@@ -199,6 +221,7 @@ function resize() {
   camera.updateProjectionMatrix();
   frame.setSize(w, h);
   cornerView.setSize(Math.ceil(w * 0.36), Math.ceil(h * 0.36));
+  risingView.setSize(Math.ceil(w * 0.72), Math.ceil(h * 0.72));
   floorView.setSize(Math.ceil(w * 0.8), Math.ceil(h * 0.8));
   for (const map of angleMaps) map.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
   bounceView.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
@@ -334,9 +357,15 @@ function reflections(eye: T.PerspectiveCamera, foldVisible: boolean) {
   }
 }
 let poseLeg = 0;
+let bedDirty = true,
+  bedShadow = false,
+  lastSilver = -1,
+  lastOpening = -1,
+  lastLevel = -1;
 const shadowPose = new T.Vector4(Infinity);
 const pose = new T.Vector4();
 function draw(dt: number) {
+  uniforms.risingImage.value = null;
   uniforms.reflectedFloor.value = uniforms.reflectedWall.value = null;
   pose.set(pos.x, pos.z, person.rotation.y, pitch);
   const outside = inReturn(pos.x, pos.z);
@@ -346,8 +375,7 @@ function draw(dt: number) {
   // original hall beyond these positions, even at the widest field of view.
   camera.updateMatrixWorld();
   frustum.setFromProjectionMatrix(lens.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-  // The receiving stone can be seen end to end through the grating
-  // gallery, even before the visitor steps on the projection tread.
+  // The reflecting walk continues through both doorways into the vault.
   const courtInSight =
     insideCourt || frustum.intersectsBox(chamberEntry) || frustum.intersectsBox(chamberExit);
   observatory.group.visible = (outside && courtInSight) || (eastGap > 0 && pos.z > -18);
@@ -396,6 +424,10 @@ function draw(dt: number) {
   dust.visible = architecture.visible = floor.visible = wall.visible = false;
   person.visible = true;
   if (!pose.equals(shadowPose) || poseLeg !== legAngle) {
+    // Redraw both when the shadow changes and when it leaves the bed.
+    const casts = Math.abs(pos.z + 7.5) < 3.9 && pos.x > -4 && pos.x < 5;
+    bedDirty ||= bedShadow || casts;
+    bedShadow = casts;
     const reset = !Number.isFinite(shadowPose.x);
     // Outside either shaft the visitor cannot occlude sunlight. The
     // margins include the atlas footprint and the solar disc at the roof.
@@ -413,10 +445,22 @@ function draw(dt: number) {
   uniforms.disturbed.value = pool.active;
   uniforms.waterLevel.value = pool.mean;
   if (pool.active && entranceVisible) pool.update();
-  if (pool.active && entranceVisible && uniforms.opening.value > 0) {
-    uniforms.bed.value = null;
-    bath.draw(renderer);
-    uniforms.bed.value = bath.texture;
+  const silver = uniforms.silverOpen.value,
+    opening = uniforms.opening.value;
+  const level = uniforms.fillLevel.value;
+  bedDirty ||= pool.active || silver !== lastSilver || opening !== lastOpening || level !== lastLevel;
+  if (bedDirty && level > -depth && entranceVisible && opening > 0) {
+    lastLevel = level;
+    lastSilver = silver;
+    lastOpening = opening;
+    bedDirty = pool.active;
+    if (pool.active || silver > 0) {
+      uniforms.bed.value = null;
+      bath.draw(renderer);
+      uniforms.bed.value = bath.texture;
+    }
+    diffuse.draw(renderer);
+    uniforms.indirectBed.value = diffuse.texture;
   }
   dust.visible = architecture.visible = entranceVisible;
   doors.forEach((d) => (d.visible = entranceVisible));
@@ -474,7 +518,7 @@ function draw(dt: number) {
   wing.floor.visible = false;
   wall.visible = entranceVisible;
   floor.visible = false;
-  const rows = passageVisible ? floorRows(camera, floorView.height) : 0;
+  const rows = passageVisible || insideCourt ? floorRows(camera, floorView.height) : 0;
   if (rows > 0) {
     floorView.scissor.set(0, 0, floorView.width, rows);
     floorView.scissorTest = rows < floorView.height;
@@ -487,6 +531,19 @@ function draw(dt: number) {
       }
       uniforms.pass.value = 1;
       render(hall, floorEye, floorView);
+      // The dry walk and rising free surface have distinct virtual eyes.
+      // Keep the reflection of nearby stone and the visitor at the right depth.
+      if (
+        entranceVisible &&
+        level > -depth &&
+        level < 0 &&
+        mirrorCamera(camera, floorEye, waterPlane.set(0, level, 0), up)
+      ) {
+        uniforms.reflectionLevel.value = level;
+        render(hall, floorEye, risingView);
+        uniforms.risingImage.value = risingView.texture;
+        uniforms.reflectionLevel.value = 0;
+      }
     }
   }
   uniforms.reflectedFloor.value = floorView.texture;
@@ -510,9 +567,7 @@ function draw(dt: number) {
   west.floor.visible = true;
   floor.visible = entranceVisible;
   render(hall, camera, frame);
-  const airImage =
-    observatory.group.visible && outside && pos.z > -16 ? observatory.scatter(renderer, camera, frame) : null;
-  expose(dt, T.MathUtils.smoothstep(doorGap, 0, 2.04), airImage);
+  expose(dt, T.MathUtils.smoothstep(doorGap, 0, 2.04));
 }
 
 let sound: ReturnType<typeof acoustics> | undefined;
@@ -534,7 +589,7 @@ person.position.z = camera.position.z;
 const advance = arrival();
 const returnedToHall = returnJourney();
 let doorGap = 0;
-let panelTimer = 0;
+const panel = panelRelay();
 function arrive(dt: number) {
   const travel = gate(dt, pos.x, pos.z);
   northGap = travel.gap;
@@ -551,7 +606,7 @@ function arrive(dt: number) {
     if (!cross.open) wing.restartScan();
   }
   const release = observatory.advance(dt, pos.x, pos.z);
-  const side = sideGate(dt, pos.x, pos.z, release);
+  const side = sideGate(dt, pos.x, pos.z, release || uniforms.silverOpen.value === 1);
   eastGap = side.gap;
   eastDoors[0]!.position.z = exitZ - eastGap;
   eastDoors[1]!.position.z = exitZ + eastGap;
@@ -564,10 +619,19 @@ function arrive(dt: number) {
   if (travel.settle) sound?.north(true);
   const pressed =
     Math.abs(pos.x - paddle.x) < paddle.tread / 2 && Math.abs(pos.z - paddle.z) < paddle.length / 2;
-  plunger.position.y = -pool.step(dt, pressed);
+
   const on = contacts(pos.x, pos.z);
   const returned = returnedToHall(pos.x, pos.z);
   const state = advance(dt, on);
+  const atPanel =
+    Math.abs(pos.x - panelTread.x) <= panelTread.halfWidth &&
+    Math.abs(pos.z - panelTread.z) <= panelTread.halfDepth;
+  const water = fill(dt, pos.x, pos.z, state.parked, pressed || atPanel || northGap > 0);
+  if (water.click) sound?.relay(pos.x, pos.z);
+  keyStone.position.y = T.MathUtils.damp(keyStone.position.y, water.latched ? -0.024 : 0, 14, dt);
+  uniforms.fillLevel.value = water.height - depth;
+  uniforms.silverOpen.value = water.exposed;
+  plunger.position.y = -pool.step(dt, pressed && water.height === depth);
   if (state.release) sound?.release();
   // The door runs out against a soft stop. Leave the distant release
   // audible even when a normal stride brings the two events together.
@@ -603,12 +667,9 @@ function arrive(dt: number) {
   );
   if (state.entered) {
     const power = uniforms.analyzerPower;
-    const { x, z, halfWidth, halfDepth } = panelTread;
-    const pressed = Math.abs(pos.x - x) <= halfWidth && Math.abs(pos.z - z) <= halfDepth;
-    if (pressed && panelTimer === 0 && power.value < 0.1) sound?.relay(pos.x, pos.z);
-    // The timed relay lets a visitor walk around the glass and return to the still pool.
-    panelTimer = pressed ? 24 : Math.max(0, panelTimer - dt);
-    power.value = T.MathUtils.damp(power.value, panelTimer > 0 ? 1 : 0, panelTimer > 0 ? 2.1 : 1.04, dt);
+    const light = panel(dt, atPanel, water.height === depth);
+    if (light.click && !water.click && power.value < 0.1) sound?.relay(pos.x, pos.z);
+    power.value = T.MathUtils.damp(power.value, light.on ? 1 : 0, light.on ? 2.1 : 1.04, dt);
   }
 }
 const touches = new Map<number, { x: number; y: number; move: boolean }>();
@@ -758,6 +819,7 @@ function prime() {
   // The paddle is often pressed mid-stride. Allocate the caustic atlas
   // and run its additive pass now, while the shutter is still closed.
   bath.draw(renderer);
+  diffuse.draw(renderer);
   wing.prime(renderer);
   east.prepare(pos.x, 0);
   east.collect(renderer);
@@ -808,6 +870,7 @@ canvas.addEventListener('webglcontextlost', (event) => {
 });
 canvas.addEventListener('webglcontextrestored', () => {
   displayLost = false;
+  bedDirty = true;
   shadowPose.x = Infinity;
   observatory.invalidate();
   playback();
@@ -818,7 +881,7 @@ renderer.setAnimationLoop((time) => {
   const dt = previous === undefined ? 0 : Math.min(0.1, (time - previous) * 0.001);
   previous = time;
   uniforms.seconds.value += dt;
-  uniforms.cloudBlend.value = air.update(dt);
+  uniforms.cloudBlend.value = air.update(dt, 1 + uniforms.fillLevel.value / depth);
   highAir.update(dt);
   // Keep collisions and threshold crossings precise across missed frames.
   const steps = Math.ceil(dt * 120);

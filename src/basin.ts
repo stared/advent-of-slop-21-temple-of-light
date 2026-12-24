@@ -1,3 +1,4 @@
+import { silver } from './cistern.ts';
 import * as T from 'three';
 import { waterIndex } from './jet.ts';
 
@@ -54,7 +55,9 @@ vec2 bankDistances(vec2 local,vec2 extent,vec2 dir){
 }
 vec2 fresnelComponents(float cosine,float eta){
   float c=clamp(cosine,0.,1.);
-  float transmitted=sqrt(1.-eta*eta*(1.-c*c));
+  float discriminant=1.-eta*eta*(1.-c*c);
+  if(discriminant<=0.)return vec2(1.);
+  float transmitted=sqrt(discriminant);
   float rs=(eta*c-transmitted)/(eta*c+transmitted);
   float rp=(c-eta*transmitted)/(c+eta*transmitted);
   return vec2(rs*rs,rp*rp);
@@ -90,6 +93,13 @@ vec3 elevation(vec2 at){
 `;
 
 export const bathPaths = `
+uniform float fillLevel,silverOpen;
+const vec3 facet=vec3(${-Math.sin(silver.tilt)},${Math.cos(silver.tilt)},0.);
+float silverAt(vec2 at){
+  vec2 q=at-vec2(${silver.x},${silver.z});
+  return (1.-smoothstep(${silver.half - 0.003},${silver.half + 0.003},abs(q.x)))*
+    (1.-smoothstep(0.,.004,abs(q.y)-${silver.length / 2}*silverOpen))*step(.001,silverOpen);
+}
 const float innerBank=${bathX - poolWidth / 2};
 const float outerBank=${bathX + poolWidth / 2};
 const float wallPlane=${groundGlass.x};
@@ -108,8 +118,8 @@ float clearsBank(vec3 at,vec2 l){
   return step(at.x+(rimHeight-at.y)*l.x,edge);
 }
 // Half of the floating point atlas for each receiver. Bed coordinates
-// span 2 m by 5 m, wall coordinates span 10 m by 16 m.
-vec2 bedUV(vec2 p){return (p+vec2(3.8,10.))/vec2(4.,5.);}
+// span 3.5 m by 5 m, including the unfolded bank, wall coordinates span 10 m by 16 m.
+vec2 bedUV(vec2 p){return (p+vec2(5.2,10.))/vec2(7.,5.);}
 vec2 wallUV(vec2 zy){return vec2(.5,0.)+(zy+vec2(12.5,0.))/vec2(20.,16.);}
 `;
 
@@ -125,8 +135,12 @@ uniform vec2 slopes[32];
 varying vec3 surfacePoint, normalAtWater;
 flat varying int groupId;
 flat varying float returning;
+varying vec3 viaSilver;
+varying vec2 landingSite;
 void main(){
-  returning=float(gl_InstanceID>=8);
+  returning=float(gl_InstanceID/8);
+  viaSilver=vec3(0.);
+  landingSite=vec2(0.);
   groupId=gl_InstanceID%8;
   vec2 l=vec2(0.);
   for(int j=0;j<4;j++)l+=.25*slopes[(5*(groupId*4+j))%32];
@@ -136,14 +150,36 @@ void main(){
   surfacePoint=vec3(entry.x,wave.y,entry.y);
   vec3 incident=normalize(vec3(-l.x,-1.,-l.y));
   vec2 uv;
-  if(returning>.5){
+  if(returning==1.){
     vec3 outRay=reflect(incident,normalAtWater);
     float t=(wallPlane-entry.x)/min(-.001,outRay.x);
     uv=wallUV((surfacePoint+t*outRay).zy);
   }else{
     vec3 dir=refract(incident,normalAtWater,etaWater);
     float bedT=-(waterDepth+wave.y)/dir.y;
-    uv=bedUV(entry+dir.xz*bedT);
+    landingSite=entry+dir.xz*bedT;
+    uv=bedUV(landingSite);
+    if(returning==2.){
+      // Back up through the water from the blazed insert. Intersect the
+      // displaced surface again before testing the internal critical angle.
+      vec3 up=reflect(dir,facet);
+      float t=waterDepth/max(.1,up.y);
+      vec3 wave2;
+      for(int k=0;k<4;k++){
+        wave2=elevation(landingSite+t*up.xz);
+        t=(waterDepth+wave2.y)/max(.1,up.y);
+      }
+      vec3 n=normalize(vec3(wave2.x,1.,wave2.z));
+      vec2 point=landingSite+t*up.xz;
+      vec3 down=reflect(up,n);
+      float bottom=(wave2.y+waterDepth)/max(.01,-down.y);
+      float wall=(-outerBank-point.x)/min(-.001,down.x);
+      float travel=min(wall,bottom);
+      vec2 receiver=point+travel*down.xz;
+      if(wall<bottom)receiver.x=-outerBank-(waterDepth+wave2.y+wall*down.y);
+      uv=bedUV(receiver);
+      viaSilver=vec3(bedT+t+travel,dot(n,up),wall);
+    }
   }
   gl_Position=vec4(uv*2.-1.,0.,1.);
 }`;
@@ -152,12 +188,14 @@ const fragment = `
 varying vec3 surfacePoint, normalAtWater;
 flat varying int groupId;
 flat varying float returning;
+varying vec3 viaSilver;
+varying vec2 landingSite;
 void main(){
-  if((gl_FragCoord.x>=${mapSize / 2}.0)!=(returning>.5))discard;
+  if((gl_FragCoord.x>=${mapSize / 2}.0)!=(returning==1.))discard;
   vec3 a=dFdx(surfacePoint), b=dFdy(surfacePoint);
   // Ratio of incident surface area to receiver area. Overlapping folds
   // add radiance on both sides of a focus.
-  float gain=length(cross(a,b))*${mapSize * mapSize}.0/(returning>.5?320.:20.);
+  float gain=length(cross(a,b))*${mapSize * mapSize}.0/(returning==1.?320.:35.);
   vec3 normal=normalize(normalAtWater);
   float flux=0.;
   for(int j=0;j<4;j++){
@@ -168,10 +206,15 @@ void main(){
     if(coverage<=0.)continue;
     float c=max(0.,dot(normal,normalize(vec3(l.x,1.,l.y))));
     float f=waterReflectance(c);
-    flux+=c*coverage*visible(surfacePoint,i,1.)*mix(1.-f,f,returning);
+    flux+=c*coverage*visible(surfacePoint,i,1.)*(returning==1.?f:1.-f);
   }
   float range=(waterDepth+surfacePoint.y)/max(.01,-refract(-toSun,normal,etaWater).y);
-  vec3 transmittance=returning>.5?vec3(1.):exp(-absorption*range);
+  vec3 transmittance=returning==1.?vec3(1.):exp(-absorption*range);
+  if(returning==2.){
+    vec2 internal=fresnelComponents(viaSilver.y,1./etaWater);
+    transmittance=exp(-absorption*viaSilver.x)*${silver.reflectance}*silverAt(landingSite)*
+      dot(internal,vec2(.5))*step(.0,viaSilver.z);
+  }
   gl_FragColor=vec4(transmittance*min(96.,gain)*flux/32.,1.);
 }`;
 
@@ -201,12 +244,13 @@ export function causticMap(uniforms: Record<string, T.IUniform>, optics: string)
   // by daylight. The east pool is always traced backwards analytically.
   const patch = new T.PlaneGeometry(1.12, 4.8, 126, 112).rotateX(-Math.PI / 2);
   patch.translate(-bathX + poolWidth / 2 - 0.56, 0, centreZ);
-  const mesh = new T.InstancedMesh(patch, material, 16);
+  const mesh = new T.InstancedMesh(patch, material, 24);
   mesh.frustumCulled = false;
   scene.add(mesh);
   return {
     texture: target.texture,
     draw(renderer: T.WebGLRenderer) {
+      mesh.count = uniforms.silverOpen!.value > 0 ? 24 : 16;
       renderer.setRenderTarget(target);
       renderer.render(scene, camera);
     },
@@ -230,3 +274,118 @@ vec3 waterImage(vec3 x,vec3 ray,vec2 screen,vec3 centre,vec3 extent){
   return distant;
 }
 `;
+
+// Integrate a Lambertian bed's return from the underside of the free
+// surface. The projected solid angle is uniform in sin²(theta). Split at
+// the critical angle so that each bin lies entirely in one Fresnel regime.
+export function bounceDirections() {
+  const critical = 1 / (waterIndex * waterIndex);
+  const rays: T.Vector4[] = [];
+  for (const [a, b] of [
+    [0, critical],
+    [critical, 1],
+  ] as const) {
+    for (let i = 0; i < 64; i++) {
+      const s2 = a + ((b - a) * (i + 0.5)) / 64;
+      const phi = i * Math.PI * (3 - Math.sqrt(5));
+      rays.push(
+        new T.Vector4(
+          Math.sqrt(s2) * Math.cos(phi),
+          Math.sqrt(1 - s2),
+          Math.sqrt(s2) * Math.sin(phi),
+          (b - a) / 64,
+        ),
+      );
+    }
+  }
+  return rays;
+}
+
+export function bedBounce(uniforms: Record<string, T.IUniform>, solarBed: string) {
+  const image = () => new T.WebGLRenderTarget(128, 144, { type: T.HalfFloatType, depthBuffer: false });
+  const direct = image(),
+    bounce = image();
+  const camera = new T.OrthographicCamera();
+  const quad = new T.PlaneGeometry(2, 2);
+  function stage(body: string, params: Record<string, T.IUniform>) {
+    const material = new T.ShaderMaterial({
+      depthTest: false,
+      depthWrite: false,
+      uniforms: params,
+      vertexShader: 'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader:
+        solarBed +
+        `
+vec2 bedPosition(){
+  vec2 uv=gl_FragCoord.xy/vec2(128.,144.);
+  return vec2(sign(uv.x-.5)*mix(innerBank,outerBank,fract(2.*uv.x)),focus.y+9.*(uv.y-.5));
+}
+` +
+        body,
+    });
+    const pass = new T.Mesh(quad, material);
+    pass.frustumCulled = false;
+    return pass;
+  }
+  const receive = stage(
+    `
+void main(){
+  vec2 at=bedPosition();
+  vec3 hit=vec3(at.x,-waterDepth,at.y);
+  vec3 power;
+  if(at.x<0.&&(disturbed||silverOpen>0.)){
+    power=textureLod(bed,bedUV(at),2.6).rgb*(1.-silverAt(at));
+  }else power=stillLight(hit,true,fillLevel);
+  // Mean diffuse reflectance including the open area of the feed holes.
+  gl_FragColor=vec4(power*vec3(.113,.111,.104),1.);
+}`,
+    uniforms,
+  );
+  const reflectPass = stage(
+    `
+uniform sampler2D lit;
+uniform vec4 samples[128];
+void main(){
+  vec2 at=bedPosition();
+  vec3 sum=vec3(0.);
+  float height=fillLevel+waterDepth;
+  for(int j=0;j<128;j++){
+    vec3 up=samples[j].xyz;
+    float t=height/up.y;
+    vec3 normal=vec3(0.,1.,0.);
+    if(disturbed&&at.x<0.){
+      vec3 wave=elevation(at+t*up.xz);
+      t=(waterDepth+wave.y)/up.y;
+      wave=elevation(at+t*up.xz);
+      normal=normalize(vec3(wave.x,1.,wave.z));
+      t=(waterDepth+wave.y)/up.y;
+    }
+    vec2 hit=at+t*up.xz;
+    float wall=sign(at.x)*hit.x;
+    if(wall<innerBank||wall>outerBank)continue;
+    vec3 down=reflect(up,normal);
+    if(down.y>=0.)continue;
+    float d=-t*up.y/down.y;
+    vec2 end=hit+d*down.xz;
+    wall=sign(at.x)*end.x;
+    if(wall<innerBank||wall>outerBank||abs(end.y-focus.y)>4.5)continue;
+    float reflectance=dot(fresnelComponents(dot(up,normal),1./etaWater),vec2(.5));
+    vec2 uv=wetUV(end);
+    float offset=.5*step(0.,at.x);
+    uv.x=offset+clamp(uv.x-offset,.004,.496);
+    sum+=textureLod(lit,uv,0.).rgb*exp(-absorption*(t+d))*reflectance*samples[j].w;
+  }
+  gl_FragColor=vec4(sum,1.);
+}`,
+    { ...uniforms, lit: { value: direct.texture }, samples: { value: bounceDirections() } },
+  );
+  return {
+    texture: bounce.texture,
+    draw(renderer: T.WebGLRenderer) {
+      renderer.setRenderTarget(direct);
+      renderer.render(receive, camera);
+      renderer.setRenderTarget(bounce);
+      renderer.render(reflectPass, camera);
+    },
+  };
+}

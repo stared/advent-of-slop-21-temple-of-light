@@ -11,9 +11,15 @@ import {
   bathX,
   bathZ,
   centreZ,
+  westBank,
+  coping,
+  frontWidth,
 } from '../src/wake.ts';
-import { landing } from '../src/basin.ts';
-import { tilt } from '../src/sun.ts';
+import { landing, bounceDirections } from '../src/basin.ts';
+import { tilt, directions } from '../src/sun.ts';
+import { sunlight } from '../src/eclipse.ts';
+import { mirrorCamera } from '../src/mirror.ts';
+import { area, fillAt, fillTime, silver, supply, valve, internalReturn } from '../src/cistern.ts';
 import { waterIndex } from '../src/jet.ts';
 
 test('standing waves meet the stone walls at zero normal slope', () => {
@@ -174,5 +180,79 @@ test('light from the west bath reaches both sides of one ground glass below the 
       assert.equal(finish.getW(hit.face.a), 18, 'unexpected stop at ' + hit.point.toArray());
       assert.ok(hit.point.distanceTo(target) < 0.03);
     }
+  }
+});
+
+test('the inlet waits for both a request and the parked slide, then delivers one full volume', () => {
+  assert.equal(area, 2 * poolLength * (poolWidth + frontWidth));
+  for (const fps of [20, 60, 144]) {
+    const tick = supply();
+    assert.equal(tick(120, 0, centreZ, true, false).height, 0);
+    const trigger = tick(10, valve.x, valve.z, false, false);
+    assert.equal(trigger.height, 0);
+    assert.ok(trigger.click);
+    for (let i = 1; i <= 38 * fps; i++) {
+      const sample = tick(1 / fps, 0, centreZ, true, false);
+      assert.ok(!sample.click);
+      assert.ok(Math.abs(sample.volume - fillAt(i / fps).volume) < 1e-8);
+      if (sample.height < depth) assert.equal(sample.exposed, 0);
+    }
+    assert.equal(tick(1, 0, 0, true, false).exposed, 1);
+  }
+  assert.equal(fillAt(fillTime + 0.55).volume, area * depth);
+});
+test('the whole solar disc can reach the insert, then reflect internally onto shaded stone', () => {
+  const inner = westBank + poolWidth;
+  for (const l of [...directions, ...sunlight]) {
+    const incidence = Math.atan(l.x);
+    const entryOffset = depth * Math.tan(Math.asin(Math.sin(incidence) / waterIndex));
+    const { angle, offset, fraction } = internalReturn(incidence, waterIndex, silver.tilt);
+    assert.ok(angle > Math.asin(1 / waterIndex));
+    assert.equal(fraction, 1);
+    for (const edge of [silver.x - silver.half, silver.x + silver.half]) {
+      assert.ok(edge + entryOffset + coping.top * l.x < inner);
+      assert.ok(edge - offset > westBank && edge - offset < -3.4);
+      assert.ok(edge - offset + entryOffset < -3.0);
+    }
+  }
+});
+test('below the critical angle some light escapes, with the normal-incidence Fresnel limit', () => {
+  const normal = internalReturn(0, waterIndex, 0);
+  assert.ok(Math.abs(normal.fraction - ((waterIndex - 1) / (waterIndex + 1)) ** 2) < 1e-12);
+  const partial = internalReturn(Math.atan(tilt), waterIndex, silver.tilt - 0.02);
+  assert.ok(partial.fraction < 1 && partial.fraction > normal.fraction);
+});
+
+test('the diffuse quadrature conserves projected solid angle on both sides of the critical angle', () => {
+  let total = 0,
+    trapped = 0,
+    power = 0;
+  for (const sample of bounceDirections()) {
+    const { x, y, z, w } = sample;
+    assert.ok(Math.abs(Math.hypot(x, y, z) - 1) < 1e-12 && y > 0 && w > 0);
+    total += w;
+    if (Math.hypot(x, z) * waterIndex > 1) trapped += w;
+    power += w * internalReturn(0, waterIndex, Math.acos(y) / 2).fraction;
+  }
+  assert.ok(Math.abs(total - 1) < 1e-12);
+  assert.ok(Math.abs(trapped - (1 - waterIndex ** -2)) < 1e-12);
+  assert.ok(power > trapped && power < 1);
+});
+
+test('the water reflection stays registered with the changing surface, independently of the dry walk', () => {
+  for (const time of [1, 9, 16, 24, 32]) {
+    const level = fillAt(time).height - depth;
+    const origin = new T.Vector3(0, level, 0);
+    const eye = new T.PerspectiveCamera(71, 16 / 9, 0.12, 120);
+    const image = new T.PerspectiveCamera();
+    const marker = new T.Vector3(-3.2, level, -7.2);
+    eye.position.set(-1.25, 1.62, -6.8);
+    eye.lookAt(-2.8, 0, -7.5);
+    eye.updateMatrixWorld();
+    assert.ok(mirrorCamera(eye, image, origin, new T.Vector3(0, 1, 0)));
+    const real = marker.clone().project(eye),
+      virtual = marker.clone().project(image);
+    assert.ok(Math.abs(real.x + virtual.x) < 1e-8 && Math.abs(real.y - virtual.y) < 1e-8);
+    assert.ok(Math.abs(eye.position.y + image.position.y - 2 * level) < 1e-8);
   }
 });

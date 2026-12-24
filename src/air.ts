@@ -134,6 +134,9 @@ export function circulation(vault = false) {
   texture.magFilter = texture.minFilter = T.LinearFilter;
   texture.unpackAlignment = 1;
   const warmup = 40;
+  // Warm humid air vents through the perforated bed before flooding.
+  // As the water rises, there is less entrainment below the rim.
+  let inlet = vault ? 0.93 : 0.88;
   let tick = 0;
   // Write into a separate volume. Spread the transport sweep over the
   // frames in one 200 ms interval, exposing only completed time slices.
@@ -145,7 +148,7 @@ export function circulation(vault = false) {
         y = Math.floor(i / w) % h,
         z = Math.floor(i / plane);
       if (source[i]) {
-        next[i] = 0.93;
+        next[i] = inlet;
         continue;
       }
       if (y === h - 1 || x === 0 || x === w - 1 || z === 0 || z === d - 1) {
@@ -193,7 +196,8 @@ export function circulation(vault = false) {
   return {
     texture,
     columns: columns.texture,
-    update(dt: number) {
+    update(dt: number, filled = 1) {
+      if (!vault) inlet = 0.88 + 0.05 * filled;
       elapsed += dt;
       while (elapsed >= 0.2) {
         advance();

@@ -5,6 +5,7 @@ import { low, high, observer } from '../src/grating.ts';
 import { solarSurface } from '../src/eclipse.ts';
 import { coping, frontBathX, frontWidth, bathZ, poolLength } from '../src/wake.ts';
 import {
+  panelRelay,
   film,
   foilDisc,
   foilDelay,
@@ -296,4 +297,15 @@ test('secondary floor reads stay in the rendered region at mismatched plate and 
         assert.deepEqual(floor.scissor.toArray(), [0, 0, floor.width, floorRows(eye, floor.height)]);
     }
   }
+});
+
+test('visiting the analyzer first leaves the full return interval after the channel fills', () => {
+  const tick = panelRelay();
+  assert.ok(!tick(90, false, false).on);
+  assert.ok(tick(0.1, true, false).click);
+  assert.ok(!tick(0.1, true, false).click);
+  assert.ok(tick(40, false, false).on);
+  assert.ok(tick(23.9, false, true).on);
+  assert.ok(!tick(0.2, false, true).on);
+  assert.ok(tick(0.1, true, true).click);
 });

@@ -14,15 +14,12 @@ void main(){
 // Ambient occlusion belongs to surfaces. Light scattered between the
 // eye and the surface also contributes to adaptation and lens bloom.
 const layers = `
-uniform sampler2D hdr,airImage;
-uniform bool throughAir;
+uniform sampler2D hdr;
 vec3 radiance(vec2 uv,float occlusion){
   vec3 c=textureLod(hdr,uv,0.).rgb;
   float brightest=max(c.r,max(c.g,c.b));
   c*=1.-occlusion*.92*(1.-smoothstep(.043,.39,brightest));
-  if(!throughAir)return c;
-  vec4 air=textureLod(airImage,uv,0.);
-  return c*air.a+air.rgb;
+  return c;
 }
 `;
 // Use the smooth field already integrated for glare. A hard box average
@@ -130,8 +127,6 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     mediumGlow: { value: levels[1]!.halo.texture },
     broad: { value: levels[2]!.halo.texture },
     hdr: { value: frame.texture },
-    airImage: { value: null as T.Texture | null },
-    throughAir: { value: false },
     cameraDepth: { value: frame.depthTexture },
     surroundings: { value: local.texture },
     clipping: { value: new T.Vector2(camera.near, camera.far) },
@@ -143,8 +138,6 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
   };
   const reduction = {
     hdr: { value: frame.texture },
-    airImage: uniforms.airImage,
-    throughAir: { value: false },
     quarterStep: { value: new T.Vector2() },
   };
   const filter = { image: { value: frame.texture }, stride: { value: new T.Vector2() } };
@@ -165,9 +158,7 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: metering }),
   );
   const post = new T.Mesh(scene, new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: display }));
-  return (dt: number, adaptation: number, air: T.Texture | null) => {
-    uniforms.airImage.value = air;
-    uniforms.throughAir.value = !!air;
+  return (dt: number, adaptation: number) => {
     uniforms.previous.value = previous.texture;
     uniforms.meter.value = next.texture;
     uniforms.elapsed.value = dt;
@@ -185,7 +176,6 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
       horizontal.setSize(w, h);
       halo.setSize(w, h);
       reduction.hdr.value = input.texture;
-      reduction.throughAir.value = input === frame && !!air;
       reduction.quarterStep.value.set(0.25 / w, 0.25 / h);
       renderer.setRenderTarget(source);
       renderer.render(smaller, flat);

@@ -1,52 +1,72 @@
 import * as T from 'three';
 import { type Pair, siteSigma as sigma, colour, imageRadius, meanImage, modes, pairSource } from './pairs.ts';
-import { instancedVisitor } from './sun.ts';
-import { crosses, thresholds, gateTravel } from './route.ts';
-import { court } from './courtPlan.ts';
+import { crosses, thresholds } from './route.ts';
+import { court, tracks } from './courtPlan.ts';
 
-// The source and camera are enclosed. A visible laser projector replays
-// the far field on stone. The audience can block the replay locally.
-// The first exposure averages many pulses. The next ones show a single
-// pulse each, reducing gain until separate coincidences can be resolved.
+// Each annulus is a pressure plate. The outer stones integrate every
+// shot. Each inward step selects a weaker pump and a longer detector
+// hold. Stay to see fresh shots at that setting. Back up to compare.
 export const cells = 8192;
-const steps = [
-  // Seconds held per frame, number of frames, mean pairs per mode.
-  [1.36, 5, 1.8],
-  [1.56, 4, 0.19],
-  [1.85, 3, 0.023],
-  [2.16, 3, 0.0032],
-  [2.43, 3, 0.00052],
-  [3.12, 8, 0.000049],
+export const exposures = [
+  { period: 1.9, occupation: 1.8 },
+  { period: 2.1, occupation: 0.19 },
+  { period: 2.35, occupation: 0.023 },
+  { period: 2.6, occupation: 0.0032 },
+  { period: 2.95, occupation: 0.00052 },
+  { period: 3.65, occupation: 0.000049 },
 ] as const;
-const exposure = 9;
-// After the last pair fades, let the return gate complete its travel
-// before the next projection begins. Its tread works at any time.
-const rest = 0.68;
-const pause = gateTravel + 2 * rest;
-export const duration = steps.reduce((t, [period, n]) => t + period * n, exposure + pause);
-export function frameAt(elapsed: number) {
-  const cycle = Math.floor(elapsed / duration);
-  let t = elapsed - cycle * duration;
-  const smooth = T.MathUtils.smoothstep;
-  const still = { id: -1, occupation: 0, light: 0, release: false };
-  if (t < exposure) return { ...still, light: smooth(t, 0, 2.4) * (1 - smooth(t, exposure - 1.6, exposure)) };
-  t -= exposure;
-  let id = cycle * 100;
-  for (const [period, n, occupation] of steps) {
-    if (t < period * n) {
-      const shot = Math.floor(t / period);
-      const age = t / period - shot;
-      return {
-        id: id + shot,
-        occupation,
-        release: false,
-        light: smooth(age, 0, 0.17) * (1 - smooth(age, 0.55, 0.994)),
-      };
+// Invert occupation = sinh²(g), with g proportional to pump field.
+export function transmission(occupation: number) {
+  return Math.asinh(Math.sqrt(occupation)) ** 2 / Math.asinh(Math.sqrt(exposures[0].occupation)) ** 2;
+}
+export function exposureClock() {
+  let awake = false,
+    station = -1,
+    requested = -1,
+    light = 0,
+    age = 0,
+    id = 0;
+  return (dt: number, x: number, z: number) => {
+    const r = Math.hypot(x - court.x, z - court.z);
+    const inside = x > 20 && z > -8;
+    if (inside || crosses(x, z, thresholds.counter) || crosses(x, z, thresholds.return)) awake = true;
+    if (z < -16 || x < 15) awake = false;
+    // The overlap is smaller than the joint between neighbouring
+    // stones and prevents chatter on the seam.
+    if (inside) {
+      while (requested + 1 < tracks.length && r < tracks[requested + 1]! - 0.038) requested++;
+      while (requested >= 0 && r > tracks[requested]! + 0.038) requested--;
+    } else if (!awake) requested = -1;
+    let left = dt;
+    while (left > 1e-10) {
+      const step = Math.min(left, 1 / 120);
+      left -= step;
+      // Hold a readable exposure through a fast crossing. A runner can
+      // skip intermediate settings without a burst of flashes or a queue
+      // of old shots catching up after they stop.
+      if (station >= 0 && awake) age += step;
+      const change = station !== requested && (!awake || station < 0 || age >= 0.62);
+      const setting = exposures[station];
+      const next = setting && age >= setting.period - 0.48;
+      const fade = change || !awake || next;
+      const rise = station < 0 ? 2.1 : 0.28;
+      light = T.MathUtils.clamp(light + step * (fade ? -1 / (change ? 0.225 : 0.47) : 1 / rise), 0, 1);
+      if (light === 0 && (change || next)) {
+        station = requested;
+        age = 0;
+        if (station >= 0) id++;
+      }
     }
-    id += n;
-    t -= period * n;
-  }
-  return { ...still, release: t >= rest };
+    const occupation = exposures[station]?.occupation ?? 0;
+    return {
+      id: station < 0 ? -1 : id,
+      occupation,
+      station,
+      light: T.MathUtils.smoothstep(light, 0, 1),
+      release: inside && station === tracks.length - 1,
+      pump: awake ? 1 : 0,
+    };
+  };
 }
 
 // Replay occupied frames, preserving the conditional multiplicities of
@@ -99,16 +119,16 @@ void main(){gl_FragColor=vec4(rgb*exp(-.5*dot(local,local)),1.);}
 `;
 
 function atlas() {
-  const target = new T.WebGLRenderTarget(768, 768, {
+  const target = new T.WebGLRenderTarget(1024, 1024, {
     depthBuffer: false,
     type: T.HalfFloatType,
     generateMipmaps: true,
     minFilter: T.LinearMipmapLinearFilter,
   });
   // Sum signed tristimulus contributions at each site, then fit that
-  // site into the projector gamut. Only the emitted image is filtered
-  // for defocus, scattering in the air and reflections from the stone.
-  const incident = new T.WebGLRenderTarget(768, 768, { depthBuffer: false, type: T.HalfFloatType });
+  // site into the display gamut. Only the emitted image is filtered
+  // for optical blur and reflections from the stone.
+  const incident = new T.WebGLRenderTarget(1024, 1024, { depthBuffer: false, type: T.HalfFloatType });
   const resolve = new T.Mesh(
     new T.PlaneGeometry(2, 2),
     new T.ShaderMaterial({
@@ -153,7 +173,7 @@ function atlas() {
     }),
   );
   const geometry = new T.InstancedBufferGeometry();
-  geometry.setIndex([0, 1, 2, 2, 1, 3]);
+  geometry.setIndex([0, 1, 2, 2, 3, 0]);
   geometry.setAttribute(
     'position',
     new T.Float32BufferAttribute([-4, -4, 0, 4, -4, 0, 4, 4, 0, -4, 4, 0], 3),
@@ -196,7 +216,7 @@ function atlas() {
         // partner is enabled only in the last, sparse exposures.
         if (p === pair.b && occupation >= 0.001) continue;
         const rgb = p === pair.a ? colour(p.lambda) : new T.Vector3(0.44, 0.46, 0.54);
-        // Increase the gain of the replay as the pump weakens. Cap it
+        // Increase the gain of the readout as the pump weakens. Cap it
         // before the one-pair limit to keep isolated spots in gamut.
         const gain = Math.min(90, imageRadius ** 2 / (2 * sigma * sigma * cells * occupation)) * pair.count;
         at.setXY(i, p.x, p.y);
@@ -216,105 +236,25 @@ function atlas() {
   };
 }
 
-// Perspective depth from the pupil, in metres above the receiving plane.
-// A footprint in the air is in shadow only below the blocking object.
-// Sample the exit pupil on a spiral. Each view shares the same focal
-// plane. A foot on the floor therefore has no geometric penumbra.
-export const pupilOffsets = Array.from({ length: 16 }, (_, i) => {
-  const angle = i * 2.399963,
-    r = 0.3 * Math.sqrt((i + 0.5) / 16);
-  return new T.Vector2(Math.cos(angle) * r, Math.sin(angle) * r);
-});
-function projectorShadow(person: T.Group) {
-  const depth = new T.DepthTexture(3072, 3072);
-  depth.minFilter = depth.magFilter = T.LinearFilter;
-  depth.compareFunction = T.LessEqualCompare;
-  const target = new T.WebGLRenderTarget(3072, 3072, { depthTexture: depth, format: T.RedFormat });
-  const material = new T.ShaderMaterial({
-    side: T.DoubleSide,
-    colorWrite: false,
-    uniforms: { offsets: { value: pupilOffsets } },
-    vertexShader: `
-    uniform vec2 offsets[16];
-    varying vec2 tileUV;
-    void main(){
-      vec3 p=(modelMatrix*vec4(position,1.)).xyz-vec3(${court.x}.,${court.bed},${court.z}.);
-      float w=1.-p.y/${court.height};
-      vec2 tile=vec2(gl_InstanceID%4,gl_InstanceID/4);
-      tileUV=(p.xz-offsets[gl_InstanceID]*(1.-w))/(${imageRadius}*w);
-      gl_Position=vec4((tileUV+2.*tile-3.)*.25,.94-.48*p.y,1.)*w;
-    }`,
-    fragmentShader: `varying vec2 tileUV;
-    void main(){
-      if(any(greaterThan(abs(tileUV),vec2(1.)))) discard;
-      gl_FragColor=vec4(0.);
-    }`,
-  });
-  const update = instancedVisitor(person, material, 16, target);
-  return { depth, update };
-}
-
-export function exposureClock() {
-  let elapsed = -1,
-    entered = false,
-    withdrawal = 0;
-  return (dt: number, x: number, z: number) => {
-    // The turn mirror still shows the court from the first hall.
-    // Finish the current reel there, then park in the dark interval.
-    const ending = x < 15 && entered && elapsed % duration >= duration - pause;
-    // Backing out of either passage before committing to the visit
-    // releases the projector tread. Let the shutter close continuously.
-    const backingOut = z < -16 || (!entered && x < 15);
-    withdrawal = T.MathUtils.clamp(withdrawal + (backingOut && elapsed >= 0 ? dt : -dt), 0, 1);
-    if (ending || withdrawal >= 1) {
-      elapsed = -1;
-      entered = false;
-      withdrawal = 0;
-    }
-    if (elapsed < 0) {
-      if (!crosses(x, z, thresholds.counter) && !crosses(x, z, thresholds.return) && !(x > 20 && z > -8))
-        return frameAt(0);
-      elapsed = 0;
-    }
-    entered ||= z > -7.5;
-    elapsed = entered ? elapsed + dt : Math.min(2.4, elapsed + dt);
-    const frame = frameAt(elapsed);
-    frame.light *= 1 - T.MathUtils.smoothstep(withdrawal, 0, 1);
-    return frame;
-  };
-}
-
-export function coincidences(person: T.Group) {
-  const shadow = projectorShadow(person);
+export function coincidences() {
   const frames = atlas();
   const local = {
     exposureMap: { value: frames.texture },
-    shade: { value: shadow.depth },
-    offsets: { value: pupilOffsets },
     aperturePower: { value: 0 },
-    hasShadow: { value: false },
+    pumpPower: { value: 0 },
+    gainSetting: { value: 0 },
   };
-  let ready = false;
   const tick = exposureClock();
-  let frame = frameAt(0);
+  let frame = tick(0, 0, 0);
   function advance(dt: number, x: number, z: number) {
     frame = tick(dt, x, z);
     local.aperturePower.value = frame.light;
-    return frame.release && x > 20 && z > -8;
+    local.pumpPower.value = T.MathUtils.damp(local.pumpPower.value, frame.pump, 4, dt);
+    local.gainSetting.value = frame.station < 0 ? 1 : transmission(frame.occupation);
+    return frame.release;
   }
   function prepare(renderer: T.WebGLRenderer) {
     frames.paint(renderer, frame.id, frame.occupation);
-    const { x, z } = person.position;
-    local.hasShadow.value = Math.hypot(x - court.x, z - court.z) < imageRadius + 1;
-    // A shadow sampler must already have depth storage on the first draw.
-    if (!ready || local.hasShadow.value) {
-      shadow.update(renderer);
-      ready = true;
-    }
   }
-  function invalidate() {
-    frames.invalidate();
-    ready = false;
-  }
-  return { local, advance, prepare, invalidate };
+  return { local, advance, prepare, invalidate: frames.invalidate };
 }

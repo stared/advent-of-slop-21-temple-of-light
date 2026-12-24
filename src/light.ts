@@ -41,7 +41,7 @@ uniform vec4 bendPlane;
 const float wellRadius=${well.radius};
 const float leafTop=${well.lip};
 const float leafBottom=${well.lip + well.thickness};
-uniform float analyzerPower;
+uniform float analyzerPower, reflectionLevel;
 uniform int pass;
 uniform vec3 eye;
 const vec2 slope=vec2(.62,0.);
@@ -91,12 +91,19 @@ float aperture(vec2 q,vec2 slant,int i,float height){
 }
 ${waves}
 ${bathPaths}
+// Crossing of the incident ray with the walkway plane. The reflected
+// leg crosses it farther west while the water is below the coping.
+vec3 incidentFoot(vec2 q,vec2 l){
+  if(abs(q.x)>=innerBank)q-=2.*fillLevel*l;
+  return vec3(q.x,0.,q.y+focus.y);
+}
 float mirror(vec2 q,vec2 slant,int i,float height){
   if(abs(q.x)>=innerBank && abs(q.x)<outerBank){
     // Specular return from an unbroken air/water interface. The west
     // caustic has its own forward transport while the water moves.
-    if(disturbed && q.x<0.)return 0.;
-    vec3 surfacePoint=vec3(q.x,0.,q.y+focus.y);
+    if(fillLevel<=-waterDepth || (disturbed && q.x<0.))return 0.;
+    vec2 wet=q-fillLevel*slant;
+    vec3 surfacePoint=vec3(wet.x,fillLevel,wet.y+focus.y);
     return rimClearance(surfacePoint,slant)*rimClearance(surfacePoint,-slant)
       *waterReflectance(inversesqrt(1.+dot(slant,slant)));
   }
@@ -131,10 +138,11 @@ float irradiance(vec3 x,vec3 normal,float s){
     vec2 l=slopes[i];
     vec2 foot=x.xz-s*x.y*l-center;
     vec2 top=foot+(l-slope)*(passage?3.6:15.);
+    if(s<0.&&abs(foot.x)>=innerBank)top-=2.*fillLevel*l;
     float a=passage?rectCoverage(top,slitRadius,3.6-x.y,i):aperture(top,l,i,15.-s*x.y);
     if(a<=0.)continue;
     a*=visible(x,i,s);
-    if(s<0.)a*=mirror(foot,l,i,x.y)*visible(vec3(foot.x,0.,foot.y+focus.y),i,1.);
+    if(s<0.)a*=mirror(foot,l,i,x.y)*visible(incidentFoot(foot,l),i,1.);
     else if(!passage)a*=clearsBank(x,l);
     result+=a*max(0.,dot(normal,normalize(vec3(l.x,s,l.y))));
   }
@@ -143,13 +151,15 @@ float irradiance(vec3 x,vec3 normal,float s){
 float shaft(vec3 x,float s,int i){
   if(eclipse.x>.999) return projection(x,s,0.)+(s>0.?perforations(x,0.):0.);
   vec2 q=x.xz-focus-x.y*s*slopes[i];
-  float a=aperture(q+15.*(slopes[i]-slope),slopes[i],i,15.-s*x.y);
+  vec2 top=q+15.*(slopes[i]-slope);
+  if(s<0.&&abs(q.x)>=innerBank)top-=2.*fillLevel*slopes[i];
+  float a=aperture(top,slopes[i],i,15.-s*x.y);
   if(a<.001)return 0.;
   if(s<0.){
     a*=mirror(q,slopes[i],i,x.y);
     if(a<.001||behindScreen(x,slopes[i])||(x.x<wallPlane&&q.x< -innerBank))return 0.;
     a*=visible(x,i,s);
-    x=vec3(q.x,0.,q.y+focus.y);
+    x=incidentFoot(q,slopes[i]);
   }else a*=clearsBank(x,slopes[i]);
   return a*visible(x,i,1.);
 }
@@ -281,12 +291,45 @@ export const entranceAir =
   `
 void main(){
   vec3 ro=cameraPosition;
-  if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
+  if(pass==1)ro=mix(ro,p,(reflectionLevel-ro.y)/(p.y-ro.y));
   gl_FragColor=atmosphere(ro,normalize(ro-p),length(ro-p),opening);
 }`;
 
+const bedSource = `
+uniform sampler2D bed;
+// For a flat interface, follow the emergent view to the stone, then
+// trace each solar ray from that point back out through the shutter.
+// The projected density changes on a vertical receiver.
+vec3 stillLight(vec3 hit,bool floorHit,float level){
+  if(abs(hit.z-focus.y)>2.98 || abs(hit.x)>3.30)return vec3(0.);
+  vec3 energy=vec3(0.);
+  for(int i=0;i<32;i++){
+    vec2 l=slopes[i];
+    vec3 incoming=normalize(vec3(l.x,1.,l.y));
+    vec3 up=-refract(-incoming,vec3(0.,1.,0.),etaWater);
+    float dist=(level-hit.y)/up.y;
+    vec3 at=hit+up*dist;
+    if(abs(at.x)<innerBank||abs(at.x)>outerBank||rimClearance(at,l)<.5)continue;
+    vec2 top=at.xz-focus-level*l+15.*(l-slope);
+    float visibleSun=aperture(top,l,i,15.-level);
+    if(visibleSun<=0.)continue;
+    float density=floorHit?1.:up.x/up.y;
+    float flux=density*incoming.y*(1.-waterReflectance(incoming.y));
+    energy+=visibleSun*visible(at,i,1.)*flux*exp(-absorption*dist);
+  }
+  return energy/32.;
+}
+
+// Each half is one bed. Keep east and west in separate atlas regions.
+vec2 wetUV(vec2 at){
+  float side=step(0.,at.x);
+  return vec2((side+(abs(at.x)-innerBank)/(outerBank-innerBank))*.5,(at.y-focus.y)/9.+.5);
+}
+`;
+export const solarBed = optics + bedSource;
 export const fragmentShader =
   rays +
+  bedSource +
   `
 ${finishes}
 vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
@@ -312,28 +355,35 @@ vec3 slitView(vec2 q,vec3 dir){
   daylight+=sun*75.*solarRadiance(dir,.08);
   return mix(daylight,lining,smoothstep(-.005,.005,hit));
 }
-uniform sampler2D bed;
-// For a flat interface, follow the emergent view to the stone, then
-// trace each solar ray from that point back out through the shutter.
-// The projected density changes on a vertical receiver.
-vec3 stillLight(vec3 hit,bool floorHit,float level){
-  if(abs(hit.z-focus.y)>2.98 || abs(hit.x)>3.30)return vec3(0.);
-  vec3 energy=vec3(0.);
-  for(int i=0;i<32;i++){
-    vec2 l=slopes[i];
-    vec3 incoming=normalize(vec3(l.x,1.,l.y));
-    vec3 up=-refract(-incoming,vec3(0.,1.,0.),etaWater);
-    float dist=(level-hit.y)/up.y;
-    vec3 at=hit+up*dist;
-    if(abs(at.x)<innerBank||abs(at.x)>outerBank||rimClearance(at,l)<.5)continue;
-    vec2 top=at.xz-focus-level*l+15.*(l-slope);
-    float visibleSun=aperture(top,l,i,15.-level);
-    if(visibleSun<=0.)continue;
-    float density=floorHit?1.:up.x/up.y;
-    float flux=density*incoming.y*(1.-waterReflectance(incoming.y));
-    energy+=visibleSun*visible(at,i,1.)*flux*exp(-absorption*dist);
+uniform sampler2D indirectBed, risingImage;
+// The plane at floor level is an opening into the channel. The air
+// segment can end on dry stone before ever touching the free surface.
+vec3 lining(vec2 uv, bool floorHit){
+  vec2 edges=min(fract(uv*2.),1.-fract(uv*2.))*.5;
+  float joint=smoothstep(.001,.0035+length(fwidth(uv))*.56,min(edges.x,edges.y));
+  float pores=.24*noise(uv*65.)+.19*noise(uv*3.1);
+  // Porous distribution slab above the water supply.
+  float pitch=.044;
+  float radius=length(fract(uv/pitch)-.5);
+  float aa=min(.5,length(fwidth(uv))/pitch);
+  float hole=mix(1.-smoothstep(.2-aa,.201+aa,radius),.126,smoothstep(.12,.48,aa));
+  return vec3(.128,.126,.118)*(.48+.52*joint)*(1.+pores)*(floorHit?1.-.94*hole:.82);
+}
+vec3 dryFace(vec3 hit,vec3 normal,vec3 indirect){
+  bool bottom=normal.y>.5;
+  vec2 uv=bottom?hit.xz:vec2(abs(normal.x)>.5?hit.z:hit.x,hit.y);
+  float power=0.;
+  if(hit.z<0.&&abs(hit.z-focus.y)<3.&&opening>0.){
+    for(int i=0;i<32;i++){
+      vec2 l=slopes[i];
+      vec3 dir=normalize(vec3(l.x,1.,l.y));
+      vec2 top=hit.xz-hit.y*l-focus+15.*(l-slope);
+      power+=max(0.,dot(dir,normal))*rimClearance(hit,l)*aperture(top,l,i,15.-hit.y)*visible(hit,i,1.);
+    }
   }
-  return energy/32.;
+  // Capillary wetting darkens porous stone just above the waterline.
+  float wet=bottom||fillLevel<=-waterDepth?0.:1.-smoothstep(.012,.036,hit.y-fillLevel+.01*noise(uv*31.));
+  return lining(uv,bottom)*(1.-.39*wet)*(.54*indirect+sun*directSun*power*sunlightAt(vec3(hit.x,0.,hit.z),1.)/32.);
 }
 vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   vec3 ray=refract(-v,normal,etaWater);
@@ -346,10 +396,7 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   bool floorHit=toFloor<=dist;
   bool west=ray.x<0.&&range.x<=dist;
   vec2 uv=floorHit?hit.xz:vec2(range.x<range.y?hit.z:hit.x,hit.y);
-  vec2 edges=min(fract(uv*2.),1.-fract(uv*2.))*.5;
-  float joint=smoothstep(.001,.0035+length(fwidth(uv))*.56,min(edges.x,edges.y));
-  float pores=.24*noise(uv*65.)+.19*noise(uv*21.)+.27*noise(uv*3.1);
-  vec3 rock=vec3(.143,.228,.226)*(.48+.52*joint)*(1.+pores);
+  vec3 rock=lining(uv,floorHit);
   vec3 light=indirect*(floorHit?.75:.43);
   if(r.y<0.&&(opening>0.||eclipse.z>0.)&&(floorHit||west)){
     vec3 flux=vec3(0.);
@@ -361,12 +408,54 @@ vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
       if(abs(a.x)>=innerBank&&abs(a.x)<=outerBank)
         flux=irradiance(a,vec3(0.,1.,0.),1.)*exp(-absorption*t)*rimClearance(a,slope)
           *(floorHit?1.:up.x/up.y)*(1.-waterReflectance(toSun.y));
-    }else if(disturbed&&r.x<0.){
-      vec2 at=bedUV(hit.xz);
-      if(floorHit&&at.x>.005&&at.x<.49&&at.y>.01&&at.y<.99)
+    }else if((disturbed||silverOpen>0.)&&r.x<0.){
+      vec2 at=bedUV(floorHit?hit.xz:vec2(-outerBank-hit.y-waterDepth,hit.z));
+      if(opening>0.&&at.x>.005&&at.x<.49&&at.y>.01&&at.y<.99)
         flux=textureLod(bed,at,clamp(log2(1.+length(fwidth(hit.xz))*104.),.3,2.4)).rgb;
     }else flux=stillLight(hit,floorHit,wave);
+    if(floorHit&&opening>0.&&abs(hit.z-focus.y)<4.5){
+      flux+=textureLod(indirectBed,wetUV(hit.xz),0.).rgb;
+    }
     light+=sun*directSun*sunlightAt(vec3(r.x,wave,r.y),1.)*flux;
+  }
+  // A view through the insert follows its reflected path as well.
+  // At supercritical incidence the underside becomes a perfect mirror.
+  float silver=floorHit?silverAt(hit.xz):0.;
+  if(silver>0.){
+    vec3 up=reflect(ray,facet);
+    float t=(wave-hit.y)/max(.001,up.y);
+    vec3 bounce=hit+t*up;
+    vec3 wave2=elevation(bounce.xz);
+    for(int i=0;i<3;i++){
+      t=(wave2.y-hit.y)/max(.001,up.y);
+      bounce=hit+t*up;
+      wave2=elevation(bounce.xz);
+    }
+    vec2 bank=bankDistances(hit.xz-center,side,up.xz);
+    float limit=min(bank.x,bank.y);
+    bool reachesSurface=limit>t;
+    if(!reachesSurface){
+      t=limit;
+      bounce=hit+up*t;
+    }
+    vec3 n=normalize(vec3(wave2.x,1.,wave2.z));
+    float f=dot(fresnelComponents(dot(up,n),1./etaWater),vec2(.5));
+    vec3 down=reflect(up,n);
+    vec2 sideTime=bankDistances(bounce.xz-center,side,down.xz);
+    float bedTime=(waterDepth+bounce.y)/max(.001,-down.y);
+    float travel=reachesSurface?min(bedTime,min(sideTime.x,sideTime.y)):0.;
+    vec3 end=bounce+travel*down;
+    vec2 receiver=bedTime<=travel?end.xz:vec2(-outerBank-end.y-waterDepth,end.z);
+    vec2 at=bedUV(receiver);
+    vec3 field=vec3(0.);
+    if(opening>0.&&at.x>.005&&at.x<.49&&at.y>.01&&at.y<.99)
+      field=textureLod(bed,at,1.).rgb;
+    vec2 tex=bedTime<=travel?receiver:vec2(end.z,end.y);
+    vec3 inner=lining(tex,bedTime<=travel)*(indirect*.52+sun*directSun*field)*
+      exp(-absorption*travel);
+    vec3 reflected=.89*exp(-absorption*t)*mix(indirect,inner,reachesSurface?f:1.);
+    light=mix(rock*light,reflected,silver);
+    rock=vec3(1.);
   }
   vec3 attenuation=exp(-absorption*dist);
   // Radiance divided by index squared is conserved along the exit ray.
@@ -382,7 +471,7 @@ void main(){
   if(kind==11)kind=1;
   vec3 nn=normalize(n), v=normalize(cameraPosition-p);
   vec3 ro=cameraPosition;
-  if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
+  if(pass==1)ro=mix(ro,p,(reflectionLevel-ro.y)/(p.y-ro.y));
   if(pass==2)ro=mix(ro,p,(-18.61-ro.z)/(p.z-ro.z));
   if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
   if(pass==5){
@@ -576,11 +665,32 @@ void main(){
       vec3 wave=elevation(r);
       vec3 normal=normalize(vec3(wave.x,1.,wave.z));
 
-      vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen,vec3(0.),vec3(15.,15.,19.));
-      float fresnelWater=waterReflectance(abs(dot(v,normal)));
-      vec3 reflected=vec3(fresnelWater);
-      if(pass==0&&ro.x>analyzer)reflected*=outwardReflection(p,v,etaWater);
-      color=underWater(r,v,normal,wave.y,indirect)*(1.-fresnelWater)+water*reflected;
+      vec2 centre=vec2(sign(r.x)*bathCentre(r),sign(r.y)*8.5);
+      vec2 halfSize=vec2(r.y<0.?${poolWidth / 2}:${frontWidth / 2},${poolLength / 2});
+      vec2 times=bankDistances(r-centre,halfSize,-v.xz);
+      float sideT=min(times.x,times.y);
+      float surfaceT=-fillLevel/max(.00001,v.y);
+      if(sideT<surfaceT){
+        vec3 wallNormal=times.x<times.y?vec3(sign(v.x),0.,0.):vec3(0.,0.,sign(v.z));
+        color=dryFace(p-sideT*v,wallNormal,indirect);
+      }else if(fillLevel<=-waterDepth){
+        color=dryFace(p-surfaceT*v,vec3(0.,1.,0.),indirect);
+      }else{
+        vec3 at=p-surfaceT*v;
+        vec3 ray=reflect(-v,normal);
+        vec2 rim=bankDistances(at.xz-centre,halfSize,ray.xz);
+        float sideDist=min(rim.x,rim.y);
+        vec3 water;
+        if(sideDist*ray.y+at.y<rimHeight){
+          vec3 wallNormal=rim.x<rim.y?vec3(-sign(ray.x),0.,0.):vec3(0.,0.,-sign(ray.z));
+          water=dryFace(at+ray*sideDist,wallNormal,indirect);
+        }else if(fillLevel<0.&&pass==0)water=textureLod(risingImage,screen,.62).rgb;
+        else water=waterImage(at,ray,screen,vec3(0.),vec3(15.,15.,19.));
+        float fresnelWater=waterReflectance(abs(dot(v,normal)));
+        vec3 reflected=vec3(fresnelWater);
+        if(pass==0&&ro.x>analyzer)reflected*=outwardReflection(at,v,etaWater);
+        color=underWater(at.xz,v,normal,at.y,indirect)*(1.-fresnelWater)+water*reflected;
+      }
     }
   }
   if(kind==4)color=texture2D(reflectedWall,screen).rgb*.88;
