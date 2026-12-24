@@ -1,3 +1,4 @@
+import { propagation, soundRoutes } from './acousticPath.ts';
 import { well, closedEdge } from './oculus.ts';
 import { fold, axisZ } from './crossing.ts';
 import { MathUtils, Vector3, type PerspectiveCamera } from 'three';
@@ -100,28 +101,25 @@ export function acoustics(camera: PerspectiveCamera) {
     source.refDistance = 2.7;
     const level = ctx.createGain();
     level.gain.value = 0;
-    level.connect(source).connect(output);
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 18000;
+    filter.Q.value = -3;
+    level.connect(filter).connect(source).connect(output);
     const send = ctx.createGain();
     send.gain.value = 0.41;
     source.connect(send).connect(hall);
     let loop: AudioBufferSourceNode | undefined;
     const apparent = point.clone();
-    return (clock: number, transmission: number) => {
-      const ear = camera.position;
-      let distance = ear.distanceTo(point);
-      apparent.copy(point);
-      if (jet < 0 && ear.x > fold.shutterX && transmission > 0) {
-        // A direct path through the opening is unchanged. For a hidden
-        // source, localize the sound at the nearest edge of the opening
-        // and use the broken path for delay and geometric spreading.
-        const t = (fold.shutterX - ear.x) / (point.x - ear.x);
-        apparent.lerpVectors(ear, point, t);
-        const mid = axisZ(fold.shutterX);
-        apparent.z = MathUtils.clamp(apparent.z, mid - fold.aperture, mid + fold.aperture);
-        distance = ear.distanceTo(apparent) + apparent.distanceTo(point);
-        transmission *= Math.max(source.refDistance, ear.distanceTo(apparent)) / distance;
+    return (clock: number, paths: ReturnType<typeof soundRoutes>) => {
+      if (!paths.gain || clock <= 0) {
+        if (loop) level.gain.setTargetAtTime(0, ctx.currentTime, 0.055);
+        return;
       }
-      const heard = clock - distance / 343;
+      const path = propagation(point, camera.position, jet < 0 ? paths.rain : paths.jet, apparent);
+      let transmission = paths.gain * path.transmission;
+      filter.frequency.setTargetAtTime(path.cutoff, ctx.currentTime, 0.046);
+      const heard = clock - path.length / 343;
       const age = heard - arrival;
       if (jet >= 0 && !filled(heard, jet, schedule[jet]!.duration)) transmission = 0;
       // Acoustic power follows the number of impacts. Average over the
@@ -151,25 +149,12 @@ export function acoustics(camera: PerspectiveCamera) {
   const mouths = arches.map(({ z }, i) =>
     wet(new Vector3(span / 2, launchHeight, z), drops, schedule[i]!.delay + schedule[i]!.duration, 0.07, i),
   );
-  function water(flow: number, pipes: number, lift: number) {
-    const depth = camera.position.x > 14 ? 0 : -camera.position.z;
-    const via =
-      MathUtils.smoothstep(lift, 0, 4) *
-      (1 - MathUtils.smoothstep(camera.position.x, 12, 30)) *
-      (1 - MathUtils.smoothstep(Math.abs(camera.position.z + 48), 3, 13));
-    const gate = Math.max(
-      via * 0.72,
-      MathUtils.smoothstep(-camera.position.z, 16, 27) *
-        (1 - MathUtils.smoothstep(-camera.position.z, 48, 55)) *
-        (1 - MathUtils.smoothstep(camera.position.x, 12.5, 15)),
-    );
-    const sideDoor = 1 - 0.96 * MathUtils.smoothstep(-camera.position.x, 12, 20);
-    const tunnel =
-      sideDoor * MathUtils.smoothstep(depth, 45, 51) * (1 - MathUtils.smoothstep(depth, 63.5, 72));
-    for (const splash of falls) splash(flow, gate);
-    for (const splash of mouths) splash(pipes, tunnel);
+  function water(flow: number, pipes: number, lift: number, northGap: number) {
+    if (flow <= 0 && pipes <= 0) return;
+    const paths = soundRoutes(camera.position, lift, northGap);
+    for (const splash of falls) splash(flow, paths);
+    for (const splash of mouths) splash(pipes, paths);
   }
-
   function listen() {
     if (!active.size) return;
     camera.updateMatrixWorld();

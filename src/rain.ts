@@ -130,13 +130,10 @@ void main(){
     water+=daylightColour*density*footprint.w*(.004+.024/(1.+d2*.156));
   }
   if(lift>2.&&abs(world.y-turn.y)<1.56){
-    float white=linkLight(world);
-    if(white>.001){
-      float escape=escapeFactor(3.5*d,v.z);
-      float incidence=dot(sunlightIntoRain,v);
-      vec3 scattering=bow(v)+vec3(.018+.005*forward(incidence,.66));
-      water+=scattering*white*escape*density*8.6;
-    }
+    float escape=escapeFactor(3.5*d,v.z);
+    float incidence=dot(sunlightIntoRain,v);
+    vec3 scattering=dropLight(world,v,.018+.005*forward(incidence,.66));
+    water+=max(vec3(0.),scattering)*escape*density*8.6;
   }
   water*=wetPath(cameraPosition,world);
   gl_FragColor=vec4(water,opacity);

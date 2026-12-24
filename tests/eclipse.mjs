@@ -7,6 +7,7 @@ import { directions, tilt } from '../src/sun.ts';
 import {
   direction,
   solarSurface,
+  solarCells,
   sunlight,
   tangent,
   pilot,
@@ -75,6 +76,7 @@ test('both edges of the exit pupil pass the entire solar limb inside the floor m
 });
 
 test('the pivoted screen actually intercepts the bundle and trim clears both segments', () => {
+  room.setStop(1, 1);
   room.screen.rotation.z = inclination;
   room.hall.updateMatrixWorld(true);
   for (let i = 0; i < 72; i++) {
@@ -82,7 +84,8 @@ test('the pivoted screen actually intercepts the bundle and trim clears both seg
     const { hit, position } = heliographRay(Math.cos(a), Math.sin(a));
     const outward = pupil.clone().sub(hit).normalize();
     const top = new T.Raycaster(hit, outward).intersectObject(room.architecture)[0];
-    close(top.point.y, optics.height, 0.0001);
+    assert.equal(top.object, room.plate);
+    close(top.point.y, optics.height + 0.0002, 0.0001);
     assert.ok(Math.hypot(top.point.x - optics.height * tilt, top.point.z - optics.z) < 0.03);
     const reflected = position.clone().sub(hit).normalize();
     const face = new T.Raycaster(hit, reflected).intersectObject(room.architecture)[0];
@@ -177,4 +180,50 @@ test('broadening the spectrum with the crescent retains the integrated white poi
   const blurred = solarSpectrum();
   for (let i = 0; i < 3; i++) close(blurred.at(i - 4), 1, 0.00001);
   assert.ok(blurred.some((v, i) => Math.abs(v - source[i]) > 0.001));
+});
+
+test('finite sky patches follow the limb-darkened crescent across a travelling edge in sixteen orientations', () => {
+  const samples = [];
+  for (let i = 0; i < 256; i++)
+    for (let j = 0; j < 256; j++) {
+      const u = (i - 127.5) / 128,
+        v = (j - 127.5) / 128;
+      if (!solarSurface(u, v)) continue;
+      const s = direction(u, v);
+      samples.push([s.x - tilt, s.y, 0.4 + 0.6 * Math.sqrt(1 - u * u - v * v)]);
+    }
+  let max = 0,
+    steps = 0,
+    soft = 0,
+    hard = 0;
+  for (let k = 0; k < 16; k++) {
+    const nx = Math.cos((k * Math.PI) / 16),
+      ny = Math.sin((k * Math.PI) / 16);
+    const bin = new Float64Array(200);
+    const half = 0.007,
+      delta = (2 * half) / bin.length;
+    for (const [x, y, w] of samples) bin[Math.floor((nx * x + ny * y + half) / delta)] += w;
+    const full = bin.reduce((a, b) => a + b);
+    let sum = 0;
+    for (let j = 0; j < bin.length; j++) {
+      const edge = (j + 1) * delta - half;
+      let visible = 0,
+        point = 0;
+      for (const { ray, covariance: c } of solarCells) {
+        const r = Math.sqrt(5 * (nx * nx * c.x + 2 * nx * ny * c.y + ny * ny * c.z));
+        const gap = edge - (nx * (ray.x - tilt) + ny * ray.y);
+        const t = Math.max(0, Math.min(1, 0.5 + (0.5 * gap) / r));
+        visible += (t * t * (3 - 2 * t)) / solarCells.length;
+        if (gap > 0) point += 1 / solarCells.length;
+      }
+      sum += bin[j];
+      max = Math.max(max, Math.abs(visible - sum / full));
+      soft += (visible - sum / full) ** 2;
+      hard += (point - sum / full) ** 2;
+      steps++;
+    }
+  }
+  assert.ok(max < 0.011);
+  assert.ok(Math.sqrt(soft / steps) < 0.0015);
+  assert.ok(soft < hard / 80);
 });

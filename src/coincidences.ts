@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { type Pair, siteSigma as sigma, colour, imageRadius, meanImage, modes, pairSource } from './pairs.ts';
 import { instancedVisitor } from './sun.ts';
-import { crosses, thresholds } from './route.ts';
+import { crosses, thresholds, gateTravel } from './route.ts';
 import { court } from './courtPlan.ts';
 
 // The source and camera are enclosed. A visible laser projector replays
@@ -19,13 +19,16 @@ const steps = [
   [3.12, 8, 0.000049],
 ] as const;
 const exposure = 9;
-const pause = 2.1;
+// After the last pair fades, let the return gate complete its travel
+// before the next projection begins. Its tread works at any time.
+const rest = 0.68;
+const pause = gateTravel + 2 * rest;
 export const duration = steps.reduce((t, [period, n]) => t + period * n, exposure + pause);
 export function frameAt(elapsed: number) {
   const cycle = Math.floor(elapsed / duration);
   let t = elapsed - cycle * duration;
   const smooth = T.MathUtils.smoothstep;
-  const still = { id: -1, occupation: 0, light: 0 };
+  const still = { id: -1, occupation: 0, light: 0, release: false };
   if (t < exposure) return { ...still, light: smooth(t, 0, 2.4) * (1 - smooth(t, exposure - 1.6, exposure)) };
   t -= exposure;
   let id = cycle * 100;
@@ -33,12 +36,17 @@ export function frameAt(elapsed: number) {
     if (t < period * n) {
       const shot = Math.floor(t / period);
       const age = t / period - shot;
-      return { id: id + shot, occupation, light: smooth(age, 0, 0.17) * (1 - smooth(age, 0.55, 0.994)) };
+      return {
+        id: id + shot,
+        occupation,
+        release: false,
+        light: smooth(age, 0, 0.17) * (1 - smooth(age, 0.55, 0.994)),
+      };
     }
     id += n;
     t -= period * n;
   }
-  return still;
+  return { ...still, release: t >= rest };
 }
 
 // Replay occupied frames, preserving the conditional multiplicities of
@@ -199,7 +207,13 @@ function atlas() {
     geometry.instanceCount = i;
     renderer.render(image, camera);
   }
-  return { paint, texture: target.texture };
+  return {
+    paint,
+    texture: target.texture,
+    invalidate() {
+      last = -2;
+    },
+  };
 }
 
 // Perspective depth from the pupil, in metres above the receiving plane.
@@ -242,11 +256,20 @@ function projectorShadow(person: T.Group) {
 
 export function exposureClock() {
   let elapsed = -1,
-    entered = false;
+    entered = false,
+    withdrawal = 0;
   return (dt: number, x: number, z: number) => {
-    if (z < -16 || x < 15) {
+    // The turn mirror still shows the court from the first hall.
+    // Finish the current reel there, then park in the dark interval.
+    const ending = x < 15 && entered && elapsed % duration >= duration - pause;
+    // Backing out of either passage before committing to the visit
+    // releases the projector tread. Let the shutter close continuously.
+    const backingOut = z < -16 || (!entered && x < 15);
+    withdrawal = T.MathUtils.clamp(withdrawal + (backingOut && elapsed >= 0 ? dt : -dt), 0, 1);
+    if (ending || withdrawal >= 1) {
       elapsed = -1;
       entered = false;
+      withdrawal = 0;
     }
     if (elapsed < 0) {
       if (!crosses(x, z, thresholds.counter) && !crosses(x, z, thresholds.return) && !(x > 20 && z > -8))
@@ -255,7 +278,9 @@ export function exposureClock() {
     }
     entered ||= z > -7.5;
     elapsed = entered ? elapsed + dt : Math.min(2.4, elapsed + dt);
-    return frameAt(elapsed);
+    const frame = frameAt(elapsed);
+    frame.light *= 1 - T.MathUtils.smoothstep(withdrawal, 0, 1);
+    return frame;
   };
 }
 
@@ -275,6 +300,7 @@ export function coincidences(person: T.Group) {
   function advance(dt: number, x: number, z: number) {
     frame = tick(dt, x, z);
     local.aperturePower.value = frame.light;
+    return frame.release && x > 20 && z > -8;
   }
   function prepare(renderer: T.WebGLRenderer) {
     frames.paint(renderer, frame.id, frame.occupation);
@@ -286,5 +312,9 @@ export function coincidences(person: T.Group) {
       ready = true;
     }
   }
-  return { local, advance, prepare };
+  function invalidate() {
+    frames.invalidate();
+    ready = false;
+  }
+  return { local, advance, prepare, invalidate };
 }

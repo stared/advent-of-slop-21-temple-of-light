@@ -105,3 +105,22 @@ test('the east coping shades the path and the west coping shades the water', () 
     }
   }
 });
+
+test('the physical diaphragm clips the same polygon used in the irradiance integral', () => {
+  const origin = new V(well.x, well.y - 0.12, well.z);
+  for (const close of [0, 0.03, 0.21, 0.6, 0.999, 1]) {
+    room.setStop(close, 0);
+    room.architecture.updateMatrixWorld(true);
+    for (let i = 0; i < 317; i++) {
+      const r = well.radius * Math.sqrt((i + 0.5) / 317);
+      const phi = i * 2.39996323;
+      const at = origin.clone().add(new V(Math.cos(phi) * r, 0, Math.sin(phi) * r));
+      const apothem = r * Math.cos(phi - (Math.round((phi * 6) / Math.PI) * Math.PI) / 6);
+      const hit = new T.Raycaster(at, new V(0, 1, 0), 0, 0.2).intersectObject(room.diaphragm).length;
+      assert.equal(hit > 0, apothem > well.radius * (1 - close));
+    }
+  }
+  room.setStop(1, 1);
+  assert.ok(room.plate.visible && !room.diaphragm.visible);
+  room.setStop(0, 0);
+});

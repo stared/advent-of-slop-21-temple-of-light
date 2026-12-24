@@ -1,3 +1,4 @@
+import { eastGate } from '../src/route.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
@@ -183,4 +184,44 @@ test('air turns up from the supply without crossing the stone or creating net fl
   close(air.alpha.value, 0.25);
   for (let i = 0; i < data.length; i += 2) assert.equal(data[i], initial[i + 1]);
   assert.ok(data.some((x, i) => i % 4 === 3 && x > 0));
+});
+
+test('the reflected projection finishes on a dark frame without vanishing at a doorway', () => {
+  const tick = exposureClock();
+  tick(3, 32, -9);
+  tick(1, 32, -6);
+  assert.equal(tick(0.01, 15.01, -11).light, 1);
+  assert.equal(tick(0.01, 14.99, -11).light, 1);
+  assert.equal(tick(0.01, 9, -11).light, 1);
+  for (let i = 0; i < duration * 60; i++) tick(1 / 60, 9, -11);
+  assert.equal(tick(0.01, 9, -11).light, 0);
+  assert.equal(tick(3, 24, -9).light, 1);
+  assert.ok(Math.abs(tick(0.5, 32, -17).light - 0.5) < 1e-6);
+  assert.equal(tick(0.5, 32, -17).light, 0);
+});
+
+test('after the final pair the gate travels entirely in darkness, and the tread can release it earlier', () => {
+  for (const fps of [30, 60, 120]) {
+    for (const early of [false, true]) {
+      const gate = eastGate();
+      let opens = 0,
+        stops = 0,
+        released = -1;
+      for (let i = 0; i < 2 * duration * fps; i++) {
+        const time = i / fps;
+        const frame = frameAt(time);
+        const tread = early && time > 4 && time < 5;
+        const side = gate(1 / fps, tread ? 24 : 32, tread ? -9 : 4, frame.release);
+        if (side.release) {
+          opens++;
+          released = time;
+        }
+        if (side.settle) stops++;
+        if (!early && opens > 0 && stops === 0) assert.equal(frame.light, 0);
+      }
+      assert.equal(opens, 1);
+      assert.equal(stops, 1);
+      assert.ok(early ? released < 5 : released > 60);
+    }
+  }
 });

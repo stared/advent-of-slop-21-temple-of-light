@@ -36,8 +36,8 @@ test('the solar rays can reach the mirror and return to the fluted wall', () => 
   for (const { x, y } of directions) {
     const towardSky = new V(x, 1, y).normalize();
     const sky = new T.Raycaster(start, towardSky).intersectObject(room.architecture)[0];
-    assert.ok(Math.abs(sky.point.y - 15) < 0.001);
-    assert.ok(Math.hypot(sky.point.x - 9.3, sky.point.z + 7.5) < 0.11);
+    assert.ok(Math.abs(sky.point.y - well.y - well.rise) < 0.001);
+    assert.ok(Math.hypot(sky.point.x - well.x - tilt * well.rise, sky.point.z - well.z) < 0.11);
     const outgoing = towardSky.negate().reflect(new V(0, 1, 0));
     const wall = new T.Raycaster(start, outgoing).intersectObject(room.architecture)[0];
     assert.ok(wall.point.x > -7.18 && wall.point.x < -6.8);
@@ -69,9 +69,12 @@ test('a walking route connects the mirror, wall and both galleries', () => {
     [-7, 4.5],
     [-7, 0],
     [9, 0],
-    [9, 6.1],
-    [12.1, 6.1],
+    [9, 6.88],
+    [12.1, 6.88],
     [12.1, 0],
+    [12.1, -6.88],
+    [9, -6.88],
+    [9, 0],
   ];
   for (let i = 1; i < route.length; i++) {
     const [a, b] = route[i - 1];
@@ -226,7 +229,7 @@ test('a volume update is independent of intermediate frame times and uses the ri
     a.update(0.95);
     for (let i = 0; i < 95; i++) b.update(0.01);
     const { width: w, height: h, data } = a.texture.image;
-    assert.equal(w, high ? 48 : 60);
+    assert.equal(w, high ? 54 : 60);
     assert.ok(Buffer.from(data).equals(Buffer.from(b.texture.image.data)));
     const water = [];
     const source = Math.round(condensate(Math.round(0.93 * 1024) / 1024) * 390000);

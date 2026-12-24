@@ -40,20 +40,17 @@ export const wetStop = [11.43, axisZ(fold.west), 0.86, 1.42] as const;
 const inside = (x: number, z: number, [cx, cz, w, d]: typeof stop | typeof wetStop) =>
   Math.abs(x - cx) < w && Math.abs(z - cz) < d;
 
-// The first approach is from the spectrum gallery. Once the linkage is
-// released, the plate on the wet side can lift it too. Only the original
+// The same linkage runs beneath both treads. Only the original
 // tread under the projector, far from the moving leaf, can close it.
 export function reveal() {
   let travel = 0,
-    open = false,
-    released = false;
+    open = false;
   const duration = 5.4;
   return function (dt: number, x: number, z: number, atProjector = false) {
     const wasOpen = open;
     const before = travel;
-    if (inside(x, z, stop) || (released && inside(x, z, wetStop))) open = true;
+    if (inside(x, z, stop) || inside(x, z, wetStop)) open = true;
     if (atProjector && Math.hypot(x - fold.shutterX, z - axisZ(fold.shutterX)) > 18) open = false;
-    released ||= open;
     travel = MathUtils.clamp(travel + (open ? dt : -dt), 0, duration);
     const settle = open ? before < duration && travel === duration : before > 0 && travel === 0;
     return {

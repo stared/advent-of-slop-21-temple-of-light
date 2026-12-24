@@ -154,3 +154,25 @@ test('a pulse crosses the wetted strip and folds the reflected ray map on the we
   assert.ok(folded > 20);
   assert.ok(brightest > 1.3);
 });
+
+test('light from the west bath reaches both sides of one ground glass below the moving carrier', async () => {
+  const { groundGlass: g } = await import('../src/wake.ts');
+  const { build } = await import('../src/hall.ts');
+  const { architecture } = build(new T.MeshBasicMaterial({ side: T.DoubleSide }));
+  architecture.updateMatrixWorld(true);
+  assert.ok(g.transmission + g.reflectance <= 1);
+  for (const x of [-2.63, -2.36, -2.19]) {
+    const water = new T.Vector3(x, 0, centreZ);
+    const target = new T.Vector3(g.x, (x - g.x) / tilt, centreZ);
+    assert.ok(target.y > g.base && target.y < g.top);
+    for (const eye of [water, new T.Vector3(-12.2, 1.62, centreZ)]) {
+      const [hit] = new T.Raycaster(eye, target.clone().sub(eye).normalize(), 0.01, 12).intersectObject(
+        architecture,
+      );
+      assert.ok(hit, 'missed the plate');
+      const finish = hit.object.geometry.attributes.finish;
+      assert.equal(finish.getW(hit.face.a), 18, 'unexpected stop at ' + hit.point.toArray());
+      assert.ok(hit.point.distanceTo(target) < 0.03);
+    }
+  }
+});

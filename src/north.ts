@@ -1,3 +1,4 @@
+import { duct, pickup, glassDepth } from './relay.ts';
 import { collector, collectorLight } from './collector.ts';
 import { impacts, impactField, trayDepth } from './impact.ts';
 import { waterOptics, waterImage } from './basin.ts';
@@ -9,12 +10,13 @@ import { waterCurtain, rainOptics } from './rain.ts';
 import { schedule, sinceCut, transmitted } from './jet.ts';
 import { guides, goldLight } from './guides.ts';
 import { scanner, rainSequence } from './scan.ts';
-import { thresholds, crosses } from './route.ts';
+import { thresholds, crosses, atJetTread } from './route.ts';
 import { vaults } from './vault.ts';
 
 const surfaceShader =
   rainOptics +
   goldLight +
+  duct +
   `
 centroid varying vec3 p;
 varying vec3 n;
@@ -72,6 +74,10 @@ vec3 poolView(vec3 v,vec2 screen,vec3 illumination,float caught,float share){
   vec3 bed=stone*surface.rgb*illumination*etaWater*etaWater*trans*trans;
   if(!rain&&jetFlux>0.&&path>=toBed)
     bed+=stone*surface.rgb*trayReturn(hit.xz)*etaWater*etaWater*trans;
+  if(!rain&&path>=toBed){
+    vec3 inCover=refract(inside,vec3(0.,1.,0.),1./(etaWater*1.52));
+    bed=glassBed(hit,inCover,${glassDepth - trayDepth},bed);
+  }
   float reflected=waterReflectance(abs(dot(normal,v)));
   vec3 result=mix(bed,image,reflected);
   // Only actual recent collisions whiten the surface.
@@ -153,7 +159,7 @@ void main(){
       float y=.51+(apex-.51)*(1.-square(x/3.45));
       float intensity=jetState[i].w;
       fill+=bounce(vec3(x,y,z),nn,v,1.55,shine)*intensity*.36;
-      if(kind!=3||p.x<0.)fill+=bounce(vec3(sign(p.x)*3.45,.64,z),nn,v,.54,shine)*intensity*.26;
+      if(kind!=3||p.x<0.)fill+=bounce(vec3(sign(p.x)*3.45,.64,z),nn,v,.54,shine)*intensity*.26*(p.x>0.?${1 - pickup}:1.);
     }
     if(jetFlux>0.)light+=wallReturn(p);
     float ambient=smoothstep(45.,49.,-p.z)*(1.-smoothstep(52.,60.,-p.z));
@@ -200,6 +206,7 @@ void main(){
     if(kind==3){
       color=poolView(v,screen,light,caught,share);
     }else{
+      color=underGlass(p,v,color);
       vec3 reflection=textureLod(reflectedFloor,screen+nn.xz*.19,finish.roughness*5.2).rgb;
       float wet=.25+.75*smoothstep(.16,.68,hash(st*vec2(.7,1.25)));
       color=mix(color,reflection,wet*(.043+.41*pow(1.-abs(v.y),5.))*(1.-.78*finish.grout));
@@ -270,24 +277,9 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   group.add(rain, gallery, bend, floor, curtain, streams);
   const runRain = rainSequence();
   let time = 0;
-  function prime(renderer: T.WebGLRenderer, samples: number) {
-    // See both the mouth of the passage and the curtain from here.
-    // Warms the alpha blends, depth formats and sample counts used for
-    // the reflected and direct views. Drawing beyond the door misses
-    // its air layer. A single-sample pass misses the MSAA pipelines.
-    const before = renderer.getRenderTarget();
-    const camera = new T.PerspectiveCamera(71, 1, 0.12, 80);
-    camera.position.set(0, 1.62, -15);
+  function prime(renderer: T.WebGLRenderer) {
     laser.paint(renderer, 0);
     returns.draw(renderer);
-    for (const count of samples ? [0, samples] : [0]) {
-      const target = new T.WebGLRenderTarget(8, 8, { type: T.HalfFloatType, samples: count });
-      if (count === samples) target.depthTexture = new T.DepthTexture(8, 8);
-      renderer.setRenderTarget(target);
-      renderer.render(group, camera);
-      renderer.setRenderTarget(before);
-      target.dispose();
-    }
   }
   function restartScan() {
     time = runRain(0, false, true, true).time;
@@ -295,7 +287,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   function advance(dt: number, northGap: number) {
     const visitor = person.position;
     const z = visitor.z;
-    if (local.pipes.value < 0 && crosses(Math.abs(visitor.x), z, thresholds.jets)) local.pipes.value = 0;
+    if (local.pipes.value < 0 && atJetTread(visitor.x, z)) local.pipes.value = 0;
     if (local.pipes.value >= 0) local.pipes.value += dt;
     local.gateWidth.value = northGap;
     const inside = northGap > 0.32 && z <= -19 && z >= -26 && Math.abs(visitor.x) < 2.1;
@@ -314,7 +306,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
   function prepare(renderer: T.WebGLRenderer, z: number, transmission = 1) {
     group.visible = true;
     water.publish(flow.value, local.pipes.value);
-    if (local.jetFlux.value > 0) returns.draw(renderer);
+    if (z < -19 && local.jetFlux.value > 0) returns.draw(renderer);
     // The rear face of the rain vault is also the south wall of the
     // gallery. Keep it when looking back along the central aisle.
     gallery.visible = z < -19;
@@ -333,6 +325,7 @@ export function north(uniforms: Record<string, T.IUniform>, person: T.Group) {
     shader,
     floor,
     jetFlux: local.jetFlux,
+    jetState: local.jetState,
     prime,
     restartScan,
     advance,

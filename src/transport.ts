@@ -23,7 +23,7 @@ export const galleryAir = `
 uniform highp sampler3D highCloud;
 uniform float cloudBlend;
 float condensed(vec3 q){
-  vec3 coord=(q-vec3(16.,0.,-73.))/vec3(36.,22.,57.);
+  vec3 coord=(q-vec3(16.,0.,-73.))/vec3(40.,22.,57.);
   if(any(lessThan(coord,vec3(0.)))||any(greaterThan(coord,vec3(1.))))return 0.;
   vec2 states=textureLod(highCloud,coord,0.).rg;
   return mix(states.r,states.g,cloudBlend);

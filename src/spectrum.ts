@@ -1,16 +1,67 @@
+import { fromSlit } from './roofPaths.ts';
+import { theatre } from './lanterns.ts';
+import { inlets, inletZ, radius, illumination, separation, stops, field } from './colourPlan.ts';
 import { rainColumn } from './sheet.ts';
-import { extinction } from './transport.ts';
+import { extinction, galleryAir } from './transport.ts';
 import { waterOptics } from './basin.ts';
 import { foldLight } from './fold.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
 import { vertexShader } from './light.ts';
 import { tilt } from './sun.ts';
-import { sunlight, solarTable, resolution, obliquity } from './eclipse.ts';
+import { sunlight, cellOptics, solarTable, resolution, obliquity } from './eclipse.ts';
 import { photosphere } from './heliograph.ts';
-import { roof, incidence, spectralStrips, spectrum, low, high } from './grating.ts';
+import { roof, eastWall, incidence, spectralStrips, spectrum, low, high } from './grating.ts';
 import { cloister } from './return.ts';
 
+const spectralBand = `const vec3 slit=vec3(${roof.x}.,${roof.y}.,${roof.z});
+const float width=${roof.width}, halfLength=${roof.length / 2}.;
+const float period=${roof.period}., solar=${incidence};
+vec3 integralTo(float nm){
+  float index=clamp(nm-${low}.,0.,${high - low}.);
+  int i=min(${high - low - 1},int(index));
+  return mix(texelFetch(integral,ivec2(i,0),0).rgb,
+    texelFetch(integral,ivec2(i+1,0),0).rgb,index-float(i));
+}
+float sinX(float dx,float h){return dx*inversesqrt(max(.0000001,dx*dx+h*h));}
+vec3 band(vec3 q){
+  float h=max(.0001,slit.y-q.y), dx=q.x-slit.x;
+  float shortEdge=period*(solar+sinX(dx-.5*width,h));
+  float longEdge=period*(solar+sinX(dx+.5*width,h));
+  return integralTo(longEdge)-integralTo(shortEdge);
+}
+`;
+const sightline = `float sight(vec3 q,int i,bool disperse){
+  vec2 rel=q.xz-eye.xz-(q.y-.9)*(disperse?angles[i]:slopes[i]);
+  if(disperse)rel.x*=(slit.y-.9)/max(.001,slit.y-q.y);
+  vec2 uv=rel/vec2(3.12,1.64)+.5;
+  if(any(greaterThan(abs(uv-.5),vec2(.498))))return 1.;
+  vec2 tile=vec2(i%8,i/8);
+  return texture(solarDepth,vec3((uv+tile)/8.,.5-.46*(q.y-.9)-.00166));
+}
+bool nearShadow(vec3 q){
+  return q.y<1.98&&abs(q.z-eye.z)<.83&&abs(q.x-eye.x)<2.78;
+}
+// Each tile sees a different strip of the slit. Covering the short-wave
+// side shifts the hue as well as the power, on the floor and in a pickup.
+// Every depth stratum spans the full wavelength interval. In the air
+// cycle through four different shadow rays inside each strip. Every
+// four steps therefore include all 32 views of the visitor. A solid
+// receiver uses all 32 at once (one ray per strip).
+vec3 visibleBand(vec3 q,int raysPerStrip,int layer){
+  vec3 flux=vec3(0.);
+  float dx=q.x-slit.x+.5*width,h=slit.y-q.y;
+  vec3 previous=integralTo(period*(solar+sinX(dx,h)));
+  for(int j=0;j<32/raysPerStrip;j++){
+    int i=raysPerStrip*j+(layer+3*j)%raysPerStrip;
+    float edge=dx-width*float((j+1)*raysPerStrip)/32.;
+    vec3 next=integralTo(period*(solar+sinX(edge,h)));
+    if(abs(q.z-slit.z+h*angles[i].y)<=halfLength)flux+=(previous-next)*sight(q,i,true);
+    previous=next;
+  }
+  return flux;
+}
+`;
 const strips = spectralStrips();
 const fragment =
   photosphere +
@@ -28,9 +79,6 @@ uniform int pass;
 uniform float alignment, gap;
 uniform vec2 angles[32];
 
-const vec3 slit=vec3(${roof.x}.,${roof.y}.,${roof.z});
-const float width=${roof.width}, halfLength=${roof.length / 2}.;
-const float period=${roof.period}., solar=${incidence};
 const vec3 sun=vec3(1.,.839,.66);
 const vec3 sky=vec3(.36,.60,.82);
 
@@ -40,27 +88,11 @@ ${rainColumn}
 ${foldLight}
 ${waterOptics}
 
-vec3 integralTo(float nm){
-  float index=clamp(nm-${low}.,0.,${high - low}.);
-  int i=min(${high - low - 1},int(index));
-  return mix(texelFetch(integral,ivec2(i,0),0).rgb,
-    texelFetch(integral,ivec2(i+1,0),0).rgb,index-float(i));
-}
-float sinX(float dx,float h){return dx*inversesqrt(max(.0000001,dx*dx+h*h));}
-vec3 band(vec3 q){
-  float h=max(.0001,slit.y-q.y), dx=q.x-slit.x;
-  float shortEdge=period*(solar+sinX(dx-.5*width,h));
-  float longEdge=period*(solar+sinX(dx+.5*width,h));
-  return integralTo(longEdge)-integralTo(shortEdge);
-}
-float sight(vec3 q,int i,bool disperse){
-  vec2 rel=q.xz-eye.xz-(q.y-.9)*(disperse?angles[i]:slopes[i]);
-  if(disperse)rel.x*=(slit.y-.9)/max(.001,slit.y-q.y);
-  vec2 uv=rel/vec2(3.12,1.64)+.5;
-  if(any(greaterThan(abs(uv-.5),vec2(.498))))return 1.;
-  vec2 tile=vec2(i%8,i/8);
-  return texture(solarDepth,vec3((uv+tile)/8.,.5-.46*(q.y-.9)-.00166));
-}
+${spectralBand}
+${fromSlit}
+${sightline}
+${theatre}
+${cellOptics}
 // Intersection of the solar crescent with the rectangle subtended by
 // the grating. Use first-order angular coordinates on the solar tangent plane.
 float cdf(vec2 a){
@@ -83,20 +115,27 @@ float whiteSlit(vec3 q,float h){
   vec2 lo=(-size-delta)/radius,hi=(size-delta)/radius;
   return max(0.,cdf(hi)-cdf(vec2(lo.x,hi.y))-cdf(vec2(hi.x,lo.y))+cdf(lo));
 }
-float visibility(vec3 q,bool disperse){
-  float result=0.;
-  float h=slit.y-q.y;
-  bool check=q.y<1.98 && abs(q.z-eye.z)<.83 && abs(q.x-eye.x)<2.78;
-  vec2 local=q.xz-slit.xz;
-  if(!check){
-    return disperse?lateral(q,length(slit.xy-q.xy)):whiteSlit(q,h);
-  }
+float whiteVisibility(vec3 q,float h){
+  float clear=whiteSlit(q,h);
+  if(clear<=0.||!nearShadow(q))return clear;
+  // The sky integral gives the exact unobstructed footprint. Estimate
+  // only the conditional fraction that clears the visitor. Both sides
+  // of the shadow atlas therefore agree in unoccluded air.
+  float included=0.,passed=0.;
   for(int i=0;i<32;i++){
-    vec2 offset=local+h*(disperse?angles[i]:slopes[i]);
-    if(abs(offset.y)>halfLength||(!disperse&&abs(offset.x)>.5*width))continue;
-    result+=check?sight(q,i,disperse):1.;
+    vec2 offset=q.xz-slit.xz+h*slopes[i];
+    float weight=rectCoverage(offset,vec2(.5*width,halfLength),h,i);
+    included+=weight;
+    passed+=weight*sight(q,i,false);
   }
-  return result/32.;
+  return clear*(passed+.00001)/(included+.00001);
+}
+
+// The spectrum seen by a droplet and by the stone immediately
+// below it has the same pupil, including any parts hidden by the visitor.
+vec3 dispersedLight(vec3 q,float dist,int raysPerStrip,int layer){
+  if(nearShadow(q))return visibleBand(q,raysPerStrip,layer);
+  return band(q)*lateral(q,dist);
 }
 
 vec3 irradiance(vec3 q,vec3 nn){
@@ -105,10 +144,11 @@ vec3 irradiance(vec3 q,vec3 nn){
   if(q.x>slit.x-width*.5){
     vec3 incoming=normalize(vec3(slit.x-q.x,h,0.));
     float irradiance=dot(incoming,nn)/max(.07,incoming.y);
-    return 10.1*max(0.,irradiance)*galleryPath(q,vec3(slit.xy,q.z))*max(vec3(0.),band(q))*visibility(q,true);
+    vec3 flux=dispersedLight(q,length(slit.xy-q.xy),1,0);
+    return ${illumination}*max(0.,irradiance)*roofPath(q)*max(vec3(0.),flux);
   }
   if(abs(q.x-slit.x+.62*h)>.7)return vec3(0.);
-  return sun*2.7*max(0.,dot(nn,normalize(vec3(.62,1.,0.))))*galleryPath(q,vec3(slit.xy,q.z))*visibility(q,false)*clippedByMirror(q);
+  return sun*2.7*max(0.,dot(nn,normalize(vec3(.62,1.,0.))))*roofPath(q)*whiteVisibility(q,h)*clippedByMirror(q);
 }
 
 // The solar disc broadens the edge of the undispersed footprint.
@@ -117,10 +157,24 @@ vec2 interval(float x,float v,float radius){
   float scale=1./(abs(v)<.00001?.00001:v);
   return -x*scale+vec2(-1.,1.)*abs(scale)*radius;
 }
-float density(vec3 q){
-  return (.0015+mist*condensed(q))/.0045;
+// Accumulate optical depth in travel order. In each cell integrate
+// transmittance analytically for the locally sampled droplet density.
+// The same parcel both attenuates and scatters the incident light.
+float scatterStep(vec3 q,float ds,inout float reach){
+  float wet=mist*condensed(q);
+  float extinction=dry+wet;
+  float passThrough=exp(-extinction*ds);
+  float scattered=reach*(1.-passThrough)*(.0015+wet)/(.0045*extinction);
+  reach*=passThrough;
+  return scattered;
 }
-vec3 skyAt(vec3 q){return vec3(slit.xy,q.z);}
+// Clip the ray to a half-space a+b*t>=0, including parallel sightlines.
+vec2 intersectSide(vec2 limits,float a,float b){
+  if(abs(b)<1.e-7)return a<0.?vec2(0.):limits;
+  if(b>0.)limits.x=max(limits.x,-a/b);
+  else limits.y=min(limits.y,-a/b);
+  return limits;
+}
 vec3 scatter(vec3 ro,vec3 rd,float limit){
   vec2 z=interval(ro.z-slit.z,rd.z,halfLength+.18);
   z=vec2(max(0.,z.x),min(limit,z.y));
@@ -130,28 +184,35 @@ vec3 scatter(vec3 ro,vec3 rd,float limit){
   float zero=0.;
   if(white.y>white.x){
     float dd=(white.y-white.x)/12.;
+    float reach=galleryPath(ro,ro+rd*white.x);
     for(int i=0;i<12;i++){
       float t=white.x+(float(i)+.5)*dd;
       vec3 q=ro+t*rd;
       float h=max(.001,slit.y-q.y);
-      float hit=whiteSlit(q,h)*clippedByMirror(q);
-      zero+=density(q)*hit*galleryPath(ro,q)*galleryPath(q,skyAt(q))*dd;
+      float hit=whiteVisibility(q,h)*clippedByMirror(q);
+      zero+=scatterStep(q,dd,reach)*hit*roofPath(q);
     }
   }
   float forward=max(0.,dot(rd,normalize(vec3(.62,1.,0.))));
   vec3 result=sun*zero*(.056+.204*pow(forward,9.));
-  if(max(ro.x+rd.x*z.x,ro.x+rd.x*z.y)<slit.x-.5*width)return result;
+  // Bound both sides of the diffracted fan, allowing the full
+  // width of the grating and the extreme slopes of the solar limb.
+  vec2 rel=ro.xy-slit.xy;
+  z=intersectSide(z,-rel.y,-rd.y);
+  z=intersectSide(z,rel.x+.22*rel.y+.5*width,rd.x+.22*rd.y);
+  z=intersectSide(z,-rel.x-6.*rel.y+.5*width,-rd.x-6.*rd.y);
+  if(z.y<=z.x)return result;
+  float reach=galleryPath(ro,ro+rd*z.x);
   float steps=(z.y-z.x)/32.;
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
   for(int i=0;i<32;i++){
     float t=z.x+(float(i)+jitter)*steps;
     vec3 q=ro+rd*t;
     vec2 up=slit.xy-q.xy;
-    if(up.x>.5*width-.22*up.y || up.x<-.5*width-6.*up.y)continue;
     float dist=length(up);
     float forward=max(0.,dot(rd.xy,up)/max(.01,dist));
-    float weight=steps*density(q)*lateral(q,dist)*galleryPath(ro,q)*galleryPath(q,skyAt(q))*(.15+.52*pow(forward,9.));
-    result+=band(q)*weight*dist/max(.15,up.y);
+    float weight=scatterStep(q,steps,reach)*roofPath(q)*(.15+.52*pow(forward,9.));
+    result+=dispersedLight(q,dist,4,i)*weight*dist/max(.15,up.y);
   }
   return max(vec3(0.),result);
 }
@@ -211,7 +272,7 @@ vec3 stoneReturn(vec3 nn){
     float fraction=strip(patchInfo.xy,patchInfo.z,normal,nn,extent);
     dispersed+=energy[i]*fraction*clearPath(length(slit.xy-patchInfo.xy));
   }
-  return colour+max(vec3(0.),dispersed)*width*10.1*vec3(.39,.35,.29);
+  return colour+max(vec3(0.),dispersed)*width*${illumination}*vec3(.39,.35,.29);
 }
 
 vec3 indirect(vec3 at,vec3 nn,float r){
@@ -236,6 +297,7 @@ void main(){
   if(kind==2&&abs(p.z-slit.z)<7.501)tile=vec2(2.,1.25);
   Finish finish=Finish(vec3(1.),0.,.6,0.);
   if(kind==2||kind==0)finish=limestone(uv,tile,kind==2?.91:.21,1.);
+  if(kind==13)finish=limestone(uv,tile,.26,0.);
   if(kind==1)finish=bronze(uv);
   vec3 base=surface.rgb*finish.colour;
   nn=relief(p,nn,finish.height);
@@ -265,10 +327,22 @@ void main(){
     vec3 tint=vec3(.017,.041,.054)*(.65+.35*nn.y);
     light=mix(tint,light,smoothstep(.15,4.6,lift));
   }
-  float edgeAO=min(min(abs(p.x-16.),abs(52.-p.x)),min(abs(p.z+73.),abs(p.z+16.)));
+  float edgeAO=min(min(abs(p.x-16.),abs(${eastWall}.-p.x)),min(abs(p.z+73.),abs(p.z+16.)));
   float occ=nn.y>.7?.39+.61*smoothstep(.03,1.45,edgeAO):.29+.71*smoothstep(0.,1.35,p.y);
   if(kind==2)occ*=.36+.64*smoothstep(.07,.53,length(p.xz-eye.xz));
-  vec3 colour=base*(light*occ+irradiance(p,nn));
+  vec3 incident=irradiance(p,nn);
+  mat3 power=collected();
+  light+=plasterReturn(p,nn,power);
+  vec3 colour=base*max(vec3(0.),light*occ+incident+stageLight(p,nn,power,kind));
+  if(kind==2)colour=pickupCover(p,v,colour,incident,power);
+  if(kind>=14&&kind<=16){
+    int i=kind-14;
+    vec3 localView=vec3(-v.z,v.y,v.x);
+    float off=length(-localView.zy/min(-.01,localView.x)-axis(float(i-1)*${separation}));
+    float axial=max(.1,-localView.x);
+    float radiance=beamProfile(vec2(off,0.))/(fieldArea*${field.pupil ** 2}*pow(axial,4.));
+    colour=colour*.015+max(vec3(0.),power[i])*radiance;
+  }
   if(kind==7||kind==8||kind==9){
     if(pass<=1||(pass==7&&kind==7)){
       vec4 c=projectionMatrix*viewMatrix*vec4(p,1.);
@@ -317,17 +391,65 @@ void main(){
   colour=mix(air,colour,haze);
   colour+=scatter(ro,-v,distanceToEye);
   colour+=sharedAir(ro,-v,distanceToEye);
+  if(max(ro.z,p.z)>-23.3&&max(ro.x,p.x)>47.){
+    float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+    colour+=lanternAir(ro,-v,distanceToEye,jitter,power);
+  }
   gl_FragColor=vec4(colour,1.);
 }`;
 export function daylight(uniforms: Record<string, T.IUniform>) {
   const angles = sunlight.map(() => new T.Vector2());
   const gap = { value: 0 };
+  // Integrate all 32 angular samples over each inlet. The top mip
+  // averages equal-area samples on the disk without a GPU readback.
+  const integral = { value: spectrum() };
+  const buffer = new T.WebGLRenderTarget(192, 64, {
+    type: T.HalfFloatType,
+    depthBuffer: false,
+    minFilter: T.LinearMipMapLinearFilter,
+    generateMipmaps: true,
+  });
+  const sampling = new T.ShaderMaterial({
+    uniforms: { ...uniforms, integral, angles: { value: angles } },
+    vertexShader: 'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+    fragmentShader: `
+    uniform highp sampler2DShadow solarDepth;
+    uniform vec3 eye;
+    uniform vec2 angles[32],slopes[32];
+    uniform sampler2D integral;
+    ${spectralBand}
+    ${sightline}
+    ${extinction}
+    ${galleryAir}
+    ${fromSlit}
+    void main(){
+      int k=int(gl_FragCoord.x/64.);
+      vec2 uv=gl_FragCoord.xy/64.-vec2(float(k),0.);
+      float phi=6.2831853*uv.x;
+      vec2 at=${radius}*sqrt(uv.y)*vec2(cos(phi),sin(phi));
+      vec3 x=vec3(${inlets.join(',')});
+      vec3 q=vec3(x[k]+at.x,0.,${inletZ}+at.y);
+      vec3 filters=vec3(${stops.join(',')});
+      vec3 flux=nearShadow(q)?visibleBand(q,1,0):band(q);
+      float path=roofPath(q);
+      gl_FragColor=vec4(flux*path*filters[k]*${illumination * Math.PI * radius * radius},1.);
+    }`,
+  });
+  const quad = new T.Mesh(new T.PlaneGeometry(2, 2), sampling);
+  quad.frustumCulled = false;
+  const ortho = new T.OrthographicCamera();
+  function collect(renderer: T.WebGLRenderer) {
+    renderer.setRenderTarget(buffer);
+    renderer.render(quad, ortho);
+    renderer.setRenderTarget(null);
+  }
   const mat = new T.ShaderMaterial({
     vertexShader,
     fragmentShader: fragment,
     uniforms: {
       ...uniforms,
-      integral: { value: spectrum() },
+      integral,
+      pickups: { value: buffer.texture },
       patches: { value: strips.patches },
       energy: { value: strips.energy },
       skyTable: { value: solarTable() },
@@ -336,7 +458,7 @@ export function daylight(uniforms: Record<string, T.IUniform>) {
     },
     side: T.DoubleSide,
   });
-  const { structure, floor, shutter } = cloister(mat);
+  const { structure, floor, shutter, showGallery } = cloister(mat);
   const group = new T.Group();
   group.add(structure, floor, shutter);
   function prepare(x: number, opening: number) {
@@ -348,5 +470,5 @@ export function daylight(uniforms: Record<string, T.IUniform>) {
       angles[i]!.set(slope, s.y * Math.sqrt((1 + slope * slope) / (1 + tilt * tilt)));
     }
   }
-  return { angles, group, prepare, floor, mat, shutter };
+  return { angles, group, collect, prepare, floor, mat, shutter, showGallery };
 }

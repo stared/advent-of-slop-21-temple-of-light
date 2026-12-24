@@ -1,7 +1,17 @@
 import * as T from 'three';
 import { waterIndex } from './jet.ts';
 
-import { coping, depth, poolWidth, poolLength, bathX, bathZ, westBank, centreZ } from './wake.ts';
+import {
+  groundGlass,
+  coping,
+  depth,
+  poolWidth,
+  poolLength,
+  bathX,
+  bathZ,
+  westBank,
+  centreZ,
+} from './wake.ts';
 
 const mapSize = 1024;
 
@@ -42,12 +52,18 @@ vec2 bankDistances(vec2 local,vec2 extent,vec2 dir){
   vec2 times=gaps/max(abs(dir),vec2(1.e-8));
   return mix(vec2(1.e8),times,greaterThan(abs(dir),vec2(1.e-8)));
 }
-float waterReflectance(float cosine){
+vec2 fresnelComponents(float cosine,float eta){
   float c=clamp(cosine,0.,1.);
-  float transmitted=sqrt(1.-etaWater*etaWater*(1.-c*c));
-  float rs=(etaWater*c-transmitted)/(etaWater*c+transmitted);
-  float rp=(c-etaWater*transmitted)/(c+etaWater*transmitted);
-  return .5*(rs*rs+rp*rp);
+  float transmitted=sqrt(1.-eta*eta*(1.-c*c));
+  float rs=(eta*c-transmitted)/(eta*c+transmitted);
+  float rp=(c-eta*transmitted)/(c+eta*transmitted);
+  return vec2(rs*rs,rp*rp);
+}
+vec2 waterComponents(float cosine){
+  return fresnelComponents(cosine,etaWater);
+}
+float waterReflectance(float cosine){
+  return dot(waterComponents(cosine),vec2(.5));
 }
 `;
 
@@ -76,7 +92,7 @@ vec3 elevation(vec2 at){
 export const bathPaths = `
 const float innerBank=${bathX - poolWidth / 2};
 const float outerBank=${bathX + poolWidth / 2};
-const float wallPlane=-6.94;
+const float wallPlane=${groundGlass.x};
 const float rimHeight=${coping.top};
 float rimClearance(vec3 at,vec2 l){
   float x=at.x+(rimHeight-at.y)*l.x;
@@ -148,7 +164,7 @@ void main(){
     int i=(5*(groupId*4+j))%32;
     vec2 l=slopes[i];
     vec2 q=surfacePoint.xz-focus-surfacePoint.y*l+15.*(l-slope);
-    float coverage=aperture(q,l,.002)*rimClearance(surfacePoint,l);
+    float coverage=aperture(q,l,i,15.-surfacePoint.y)*rimClearance(surfacePoint,l);
     if(coverage<=0.)continue;
     float c=max(0.,dot(normal,normalize(vec3(l.x,1.,l.y))));
     float f=waterReflectance(c);

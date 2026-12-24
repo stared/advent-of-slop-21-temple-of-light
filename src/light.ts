@@ -1,8 +1,8 @@
+import { groundGlass, bathX, frontBathX, frontWidth, poolWidth, poolLength } from './wake.ts';
 import { extinction, exchange } from './transport.ts';
 import { well } from './oculus.ts';
 import { columnStep } from './air.ts';
-import { pivot } from './eclipse.ts';
-import { theatre } from './lanterns.ts';
+import { cellOptics, pivot } from './eclipse.ts';
 import { glass } from './polariscope.ts';
 import { waterImage, waves, bathPaths } from './basin.ts';
 import { finishes } from './finishes.ts';
@@ -37,10 +37,11 @@ uniform sampler2D grain, reflectedFloor, reflectedWall;
 
 uniform float opening, alignment, gate, edgeZ;
 uniform vec3 floorBounce;
+uniform vec4 bendPlane;
 const float wellRadius=${well.radius};
 const float leafTop=${well.lip};
 const float leafBottom=${well.lip + well.thickness};
-uniform vec2 bays;
+uniform float analyzerPower;
 uniform int pass;
 uniform vec3 eye;
 const vec2 slope=vec2(.62,0.);
@@ -73,18 +74,24 @@ float visible(vec3 x,int i,float s){
   return texture(solarDepth,vec3((uv+tile)/8.,.5-.46*s*(x.y-.9)-.00166));
 }
 ${instrument}
+${cellOptics}
 // q is the intersection at the fixed circular stop. The translating
 // leaf is just below it. An oblique ray must clear both corners.
-float aperture(vec2 q,vec2 slant,float blur){
+float aperture(vec2 q,vec2 slant,int i,float height){
   if(opening==0.)return 0.;
-  float edge=q.y-min(slant.y*leafTop,slant.y*leafBottom)-edgeZ;
-  float circle=length(q)-wellRadius;
+  float leaf=slant.y>0.?leafTop:leafBottom;
+  float edge=q.y-slant.y*leaf-edgeZ;
+  float r=length(q);
+  float circle=r-wellRadius;
   if(eclipse.x>0.)circle=max(circle,stopCoordinate(q)-wellRadius*(1.-eclipse.x));
-  return 1.-smoothstep(-blur,blur,max(circle,edge));
+  if(max(circle,edge) < -.1)return 1.;
+  float bore=edgeCoverage(circle,abs(height)*solarWidth(i,q/max(.00001,r)));
+  float slide=edgeCoverage(edge,abs(height-leaf)*sqrt(5.*covariance[i].z));
+  return bore*slide;
 }
 ${waves}
 ${bathPaths}
-float mirror(vec2 q,vec2 slant){
+float mirror(vec2 q,vec2 slant,int i,float height){
   if(abs(q.x)>=innerBank && abs(q.x)<outerBank){
     // Specular return from an unbroken air/water interface. The west
     // caustic has its own forward transport while the water moves.
@@ -93,7 +100,8 @@ float mirror(vec2 q,vec2 slant){
     return rimClearance(surfacePoint,slant)*rimClearance(surfacePoint,-slant)
       *waterReflectance(inversesqrt(1.+dot(slant,slant)));
   }
-  return step(length(q),1.2)*.84;
+  float r=length(q);
+  return edgeCoverage(r-1.2,abs(height)*solarWidth(i,q/max(.00001,r)))*.84;
 }
 // Integrate the visible fraction of the Sun. Follow each sample back to
 // the correct aperture, unfolding its path across the horizontal mirror.
@@ -116,17 +124,17 @@ float irradiance(vec3 x,vec3 normal,float s){
     if(abs(q.x)>.8||abs(q.y)>.2)return 0.;
   }else{
     if(opening==0.||abs(q.y)>2.94||abs(q.x)>3.2)return 0.;
-    if(s<0.&&behindScreen(x,slope))return 0.;
+    if(s<0.&&(behindScreen(x,slope)||x.x<wallPlane-.03&&q.x< -1.5))return 0.;
   }
   float result=0.;
   for(int i=0;i<32;i++){
     vec2 l=slopes[i];
     vec2 foot=x.xz-s*x.y*l-center;
     vec2 top=foot+(l-slope)*(passage?3.6:15.);
-    float a=passage?float(all(lessThan(abs(top),slitRadius))):aperture(top,l,.001);
+    float a=passage?rectCoverage(top,slitRadius,3.6-x.y,i):aperture(top,l,i,15.-s*x.y);
     if(a<=0.)continue;
     a*=visible(x,i,s);
-    if(s<0.)a*=mirror(foot,l)*visible(vec3(foot.x,0.,foot.y+focus.y),i,1.);
+    if(s<0.)a*=mirror(foot,l,i,x.y)*visible(vec3(foot.x,0.,foot.y+focus.y),i,1.);
     else if(!passage)a*=clearsBank(x,l);
     result+=a*max(0.,dot(normal,normalize(vec3(l.x,s,l.y))));
   }
@@ -135,11 +143,11 @@ float irradiance(vec3 x,vec3 normal,float s){
 float shaft(vec3 x,float s,int i){
   if(eclipse.x>.999) return projection(x,s,0.)+(s>0.?perforations(x,0.):0.);
   vec2 q=x.xz-focus-x.y*s*slopes[i];
-  float a=aperture(q+15.*(slopes[i]-slope),slopes[i],.003);
+  float a=aperture(q+15.*(slopes[i]-slope),slopes[i],i,15.-s*x.y);
   if(a<.001)return 0.;
   if(s<0.){
-    a*=mirror(q,slopes[i]);
-    if(a<.001||behindScreen(x,slopes[i]))return 0.;
+    a*=mirror(q,slopes[i],i,x.y);
+    if(a<.001||behindScreen(x,slopes[i])||(x.x<wallPlane&&q.x< -innerBank))return 0.;
     a*=visible(x,i,s);
     x=vec3(q.x,0.,q.y+focus.y);
   }else a*=clearsBank(x,slopes[i]);
@@ -239,7 +247,7 @@ float scatter(vec3 ro,vec3 rd,float len,float s,float jitter){
   return sum*(.25*directSun)*(.48+.52*phase);
 }
 float bathCentre(vec2 r){
-  return r.y<0.?2.96:4.75;
+  return r.y<0.?${bathX}:${frontBathX};
 }
 vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
   float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
@@ -252,7 +260,7 @@ vec4 atmosphere(vec3 ro,vec3 v,float dist,float opened){
     if(water>.01&&x.y<4.){
       vec2 parcel=x.xy+vec2(.38*x.z,-.24*seconds+.35*x.z);
       float billow=noise(parcel*1.22)+noise(parcel*3.1)*.52;
-      float distanceToBath=length(max(abs(abs(x.xz)-vec2(bathCentre(x.xz),8.5))-vec2(1.1,6.1),vec2(0.)));
+      float distanceToBath=length(max(abs(abs(x.xz)-vec2(bathCentre(x.xz),8.5))-vec2(x.z<0.?${poolWidth / 2}:${frontWidth / 2},${poolLength / 2}),vec2(0.)));
       steam+=water*exp(-1.4*x.y-1.6*distanceToBath)*max(0.,.78+billow*2.);
     }
   }
@@ -292,7 +300,7 @@ vec3 lamp(vec3 at,vec3 nn,vec3 view,float size){
 // their illuminated centroids. Both projected cosines must be positive.
 // radius2 = illuminated area / pi. Avoid a point singularity close up.
 ${exchange}
-${theatre}
+
 ${glass}
 // The narrow slit above the approach is a separate, fixed light well.
 vec3 slitView(vec2 q,vec3 dir){
@@ -319,7 +327,7 @@ vec3 stillLight(vec3 hit,bool floorHit,float level){
     vec3 at=hit+up*dist;
     if(abs(at.x)<innerBank||abs(at.x)>outerBank||rimClearance(at,l)<.5)continue;
     vec2 top=at.xz-focus-level*l+15.*(l-slope);
-    float visibleSun=aperture(top,l,.0015);
+    float visibleSun=aperture(top,l,i,15.-level);
     if(visibleSun<=0.)continue;
     float density=floorHit?1.:up.x/up.y;
     float flux=density*incoming.y*(1.-waterReflectance(incoming.y));
@@ -330,7 +338,7 @@ vec3 stillLight(vec3 hit,bool floorHit,float level){
 vec3 underWater(vec2 r,vec3 v,vec3 normal,float wave,vec3 indirect){
   vec3 ray=refract(-v,normal,etaWater);
   vec2 center=vec2(sign(r.x)*bathCentre(r),sign(r.y)*8.5);
-  vec2 side=vec2(1.08,6.04);
+  vec2 side=vec2(r.y<0.?${poolWidth / 2}:${frontWidth / 2},${poolLength / 2});
   vec2 range=bankDistances(r-center,side,ray.xz);
   float toFloor=-(waterDepth+wave)/ray.y;
   float dist=min(toFloor,min(range.x,range.y));
@@ -376,7 +384,11 @@ void main(){
   vec3 ro=cameraPosition;
   if(pass==1)ro=mix(ro,p,-ro.y/(p.y-ro.y));
   if(pass==2)ro=mix(ro,p,(-18.61-ro.z)/(p.z-ro.z));
-  if(pass==5)ro=mix(ro,p,(analyzer-ro.x)/(p.x-ro.x));
+  if(pass==6)ro=mix(ro,p,clamp(-dot(bendPlane,vec4(ro,1.))/dot(p-ro,bendPlane.xyz),0.,1.));
+  if(pass==5){
+    ro=mix(ro,p,(analyzer-ro.x)/(p.x-ro.x));
+    ro.x=analyzer;
+  }
   if(pass==3)ro=mix(ro,p,max(-ro.y/(p.y-ro.y),(-18.61-ro.z)/(p.z-ro.z)));
   float dist=length(ro-p);
   vec2 uv=p.xz;
@@ -415,7 +427,7 @@ void main(){
   float through=opened+.084*lunar+.016*eclipse.z;
   float occ=(.42+.58*smoothstep(0.,1.5,min(15.-abs(p.x),19.-abs(p.z))));
   if(kind==3||kind==8){
-    float dz=min(abs(p.z+16.),min(abs(p.z-13.),min(abs(p.z-17.),abs(p.z-8.))));
+    float dz=min(abs(p.z+16.),min(abs(p.z-13.),min(abs(p.z-17.),abs(p.z-9.))));
     occ*=.16+.84*smoothstep(.86,2.25,max(abs(abs(p.x)-10.7),dz));
     occ*=.35+.65*smoothstep(.06,.48,length(p.xz-eye.xz));
   }else occ*=.38+.62*smoothstep(0.,.86,p.y);
@@ -443,7 +455,26 @@ void main(){
     light+=sun*lunar*(lamp(vec3(-6.48,10.7,-7.5),nn,v,5.)*.26+lamp(vec3(0.,.3,-7.5),nn,v,1.8)*.21);
     light+=sun*eclipse.z*lamp(vec3(0.,.32,-7.5),nn,v,6.)*.053;
   }
-  light+=bays.y*vec3(1.,.87,.69)*lamp(vec3(13.18,2.8,clamp(p.z,-5.,5.)),nn,v,2.)*.72;
+  if(analyzerPower>.001&&p.x<13.18&&p.z<17.){
+    // Within the stack the white diffuser fills most of the hemisphere.
+    // In the hall the three discs instead act as extended
+    // sources. Use the same polarizer throughput as the view rays.
+    vec3 fill=vec3(0.);
+    if(p.x>analyzer-.08){
+      vec3 patchCentre=vec3(13.18,clamp(p.y,.62,5.18),clamp(p.z,-4.7,4.7));
+      float side=max(0.,dot(nn,normalize(patchCentre-p)));
+      float back=max(0.,-nn.x);
+      float edge=smoothstep(0.,.75,5.7-abs(p.z))*smoothstep(-.4,.15,5.72-p.y);
+      fill=vec3(.11+.83*side-.09*back)*edge;
+    }else{
+      for(int k=-1;k<=1;k++){
+        vec3 disc=vec3(12.78,2.9,3.6*float(k));
+        float coupling=exchange(disc,vec3(-1.,0.,0.),nn,2.66);
+        fill+=coupling*(k==1?vec3(.33,.35,.30):vec3(.084,.082,.08));
+      }
+    }
+    light+=smoothstep(0.,1.,analyzerPower)*2.65*vec3(1.,.89,.72)*fill;
+  }
   if(garment){
     // Warm floor return seen in the north mirror by the visitor's
     // mask. Only the part projected inside the circular glass contributes.
@@ -484,24 +515,29 @@ void main(){
       grit*=1.8-1.6*wet;
     }
   }
-  if(bays.x>.001){
-    float on=smoothstep(0.,1.,bays.x);
-    if(p.x>-14.87)light+=on*lamp(vec3(-14.69,1.8,0.),nn,v,6.1)*vec3(.39,.335,.28);
-    if(p.x<originX-.03)light+=on*vec3(projector(0,nn),projector(1,nn),projector(2,nn))*1.28;
-  }
   float direct=irradiance(p,nn,1.);
-  float returned=irradiance(p,nn,-1.);
-  if(disturbed&&opening>0.&&abs(p.x-wallPlane)<.29&&nn.x>.3&&abs(p.z-focus.y)<4.8){
+  // Both faces sample the incident field at the front of the etched
+  // plate. A single projected caustic supplies reflection and transmission.
+  bool ground=kind==18;
+  vec3 hit=ground?vec3(wallPlane,p.yz):p;
+  vec3 incomingFace=ground?vec3(1.,0.,0.):nn;
+  float returned=irradiance(hit,incomingFace,-1.);
+  if(disturbed&&opening>0.&&abs(hit.x-wallPlane)<.29&&incomingFace.x>.3&&abs(p.z-focus.y)<4.8){
     // Project the bundle to the depth of the fluted face. Its small
     // relief is resolved with the direction of the central ray.
-    vec2 uv=wallUV(vec2(p.z,p.y+(p.x-wallPlane)/.62));
+    vec2 uv=wallUV(vec2(hit.z,hit.y+(hit.x-wallPlane)/.62));
     if(uv.y>0.&&uv.y<1.)
-      returned+=textureLod(bed,uv,1.1).r*max(0.,dot(nn,vec3(1.,-1./.62,0.)));
+      returned+=textureLod(bed,uv,1.1).r*max(0.,dot(incomingFace,vec3(1.,-1./.62,0.)));
   }
   // Absorption and scattering act over both segments of the reflected path.
   vec3 indirect=light;
   if(direct>0.)direct*=sunlightAt(p,1.);
-  if(returned>0.)returned*=sunlightAt(p,-1.);
+  if(returned>0.)returned*=sunlightAt(hit,-1.);
+  if(ground){
+    returned*=nn.x>0.?${groundGlass.reflectance}:${groundGlass.transmission};
+    light*=.17;
+    base*=.98+.046*noise(p.zy*165.);
+  }
   light+=sun*directSun*(direct+returned);
   vec3 color=base*light;
   if(garment){
@@ -519,7 +555,7 @@ void main(){
   vec2 screen=(projectionMatrix*viewMatrix*vec4(p,1.)).xy;
   screen=.5+.5*screen/(-(viewMatrix*vec4(p,1.)).z);
   screen.x=1.-screen.x;
-  if(kind==3&&pass!=5){
+  if(kind==3){
     float mirror=1.-step(1.2,floorR);
     float fresnel=.037+.26*pow(1.-abs(v.y),5.);
     vec2 shift=(nn.xz*.19+vec2(grit*.005,grit*.011))*(1.-mirror);
@@ -527,6 +563,7 @@ void main(){
     vec3 refl=textureLod(reflectedFloor,screen+shift,mip).rgb;
     fresnel*=1.-.86*finish.grout;
     if(p.z>19.)refl=min(refl,vec3(.29,.215,.142));
+    if(!liquidSurface&&pass==0&&ro.x>analyzer&&floorR>1.28)refl*=outwardReflection(p,v,etaStone);
     color=mix(color,refl,fresnel);
     if(floorR<1.28){
       float edgeAA=max(.0004,.6*fwidth(floorR));
@@ -541,7 +578,9 @@ void main(){
 
       vec3 water=waterImage(vec3(r.x,wave.y,r.y),reflect(-v,normal),screen,vec3(0.),vec3(15.,15.,19.));
       float fresnelWater=waterReflectance(abs(dot(v,normal)));
-      color=mix(underWater(r,v,normal,wave.y,indirect),water,fresnelWater);
+      vec3 reflected=vec3(fresnelWater);
+      if(pass==0&&ro.x>analyzer)reflected*=outwardReflection(p,v,etaWater);
+      color=underWater(r,v,normal,wave.y,indirect)*(1.-fresnelWater)+water*reflected;
     }
   }
   if(kind==4)color=texture2D(reflectedWall,screen).rgb*.88;
@@ -551,6 +590,13 @@ void main(){
     float sheen=glossLobe(nn,v,spec,finish.roughness+.14);
     float returnGloss=glossLobe(nn,v,normalize(highStone-p),.53);
     vec3 skyGlint=sky*(.04+.027*opened)*pow(1.-min(1.,abs(dot(v,nn))),3.);
+    if(analyzerPower>.001&&dir.x>.001&&p.x<13.18&&p.x>6.){
+      // A warm grazing reflection on the load shoes and the frame.
+      vec3 at=p+dir*((13.18-p.x)/dir.x);
+      vec3 unused;
+      if(abs(at.z)<5.36&&abs(at.y-2.9)<2.78)
+        color+=base*vec3(1.,.89,.72)*transmission(p,at,unused)*analyzerPower*.76;
+    }
     color+=base*(skyGlint+(.042*pow(max(0.,dot(dir,spec)),12.)+.17*sheen)*through+
       sun*.085*returnGloss*panelArea*panelLight);
   }
@@ -564,9 +610,7 @@ void main(){
     }
   }
   if(kind==2){
-    float power=p.x>0.?bays.y:bays.x;
-    color=base*smoothstep(0.,1.,power);
-    if(p.x>0.){
+    color=base*smoothstep(0.,1.,analyzerPower);
       // A ground diffuser on edge-supported panels. Light spreads
       // between the flutes and falls off near their opaque gaskets.
       float seam=abs(fract((p.z+1.8)/1.8)-.5)*1.8;
@@ -576,11 +620,6 @@ void main(){
       float flutes=.88+.12*cos(3.14159*p.z/.225);
       float grain=.009*noise(p.zy*157.)+.03*noise(p.zy*9.);
       color*=(2.91*rolloff*flutes+grain)*(1.-.91*joint);
-    }else{
-      float z=1.45*round(p.z/1.45);
-      float off=length(-v.zy/min(-.01,v.x)-axis(z));
-      color*=2.6+7.5*(1.-smoothstep(.33,.56,off));
-    }
   }
   if(kind==17){
     // Screw phase is fixed in the rotating shaft's own frame. Suppress
@@ -596,14 +635,12 @@ void main(){
     color=base*vec3(.87,.84,.77)*(.67+1.35*y)*(.98+grit*.32);
   }
   if(kind==14)color=vec3(2.85,2.7,2.35)*(.85-.4*v.y)+sun*75.*solarRadiance(-v,.08);
-  if(kind==15){
-    // Secondary stop and pinhole plate only enter the path on the return.
+  if(kind==15||kind==19){
     vec2 q=p.xz-focus-15.*slope;
     float r=length(q);
     float stop=wellRadius*(1.-eclipse.x+eclipse.z);
-    if(eclipse.x<=0.||(eclipse.z<=0.&&stopCoordinate(q)<stop))discard;
-    color=bladeMetal(q,stop);
-    if(eclipse.z>0.&&stopCoordinate(q)<stop){
+    if(kind==15)color=bladeMetal(q,stop);
+    else{
       vec2 hole=holeCentre(q);
       float local=distance(q,hole);
       float aa=max(.0004,.5*length(fwidth(q)));
@@ -621,16 +658,17 @@ void main(){
   }
   vec4 path=atmosphere(ro,v,dist,through);
   vec3 front;
-  color=color*transmission(ro,p,front)*path.a+path.rgb;
-  if(pass==0&&front.x>0.&&ro.x<analyzer){
+  vec3 passed=transmission(ro,p,front);
+  // From within the stack, the sunlit mist is beyond the sheet too.
+  vec3 air=path.rgb;
+  if(front.x>0.&&ro.x>analyzer)air*=passed;
+  color=color*passed*path.a+air;
+  if(pass==0&&front.x>0.){
     // Single-layer antireflection coating on the analyzer cover.
     vec3 f=coating(abs(v.x));
     float atten=hallPath(ro,front);
-    color=mix(color,texture2D(reflectedGlass,screen).rgb*atten+path.rgb,f);
-  }
-  if(bays.x>.001){
-    float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-    color+=lanternAir(ro,-v,dist,jitter);
+    vec3 ghost=texture2D(reflectedGlass,screen).rgb*atten;
+    color=mix(color,ghost+(ro.x<analyzer?air:vec3(0.)),f);
   }
   gl_FragColor=vec4(color,1.);
 }`;

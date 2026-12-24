@@ -16,27 +16,26 @@ void main(){
 const layers = `
 uniform sampler2D hdr,airImage;
 uniform bool throughAir;
-vec3 radiance(vec2 uv,float mip,float occlusion){
-  vec3 c=textureLod(hdr,uv,mip).rgb;
+vec3 radiance(vec2 uv,float occlusion){
+  vec3 c=textureLod(hdr,uv,0.).rgb;
   float brightest=max(c.r,max(c.g,c.b));
   c*=1.-occlusion*.92*(1.-smoothstep(.043,.39,brightest));
   if(!throughAir)return c;
-  vec4 air=textureLod(airImage,uv,max(0.,mip-1.));
+  vec4 air=textureLod(airImage,uv,0.);
   return c*air.a+air.rgb;
 }
 `;
-const metering =
-  layers +
-  `
-uniform sampler2D previous;
+// Use the smooth field already integrated for glare. A hard box average
+// would jump between meter cells when a small pupil crosses a cell edge.
+const metering = `
+uniform sampler2D previous,mediumGlow;
 uniform float elapsed, adaptation;
 void main(){
   float weight=0., total=0.;
-  float mip=max(0.,log2(float(textureSize(hdr,0).y)/9.)-.35);
-  for(int i=0;i<9;i++){
-    for(int j=0;j<13;j++){
-      vec2 uv=vec2((float(j)+.5)/13.,(float(i)+.5)/9.);
-      vec3 colour=radiance(uv,mip,0.);
+  for(int i=0;i<17;i++){
+    for(int j=0;j<25;j++){
+      vec2 uv=vec2((float(j)+.5)/25.,(float(i)+.5)/17.);
+      vec3 colour=texture2D(mediumGlow,uv).rgb;
       float y=dot(colour,vec3(.2126,.7152,.0722));
       float w=exp(-3.2*dot(uv-.5,uv-.5));
       total+=w*log2(.00045+min(y,5.));
@@ -49,26 +48,58 @@ void main(){
   gl_FragColor=vec4(mix(before,goal,1.-exp(-rate*elapsed)),0.,0.,1.);
 }`;
 
+// A small, intense pupil can dominate the whole image. Sparse taps on
+// coarse scene mip levels turn its halo into a grid of bright squares.
+// Filter before decimating again so the three scales share the same centre.
+// Each pair combines two consecutive Gaussian taps by linear interpolation.
+const reduce =
+  layers +
+  `
+varying vec2 coord;
+uniform vec2 quarterStep;
+void main(){
+  vec2 a=quarterStep, b=vec2(-a.x,a.y);
+  vec3 c=radiance(coord+a,0.)+radiance(coord-a,0.)
+        +radiance(coord+b,0.)+radiance(coord-b,0.);
+  gl_FragColor=vec4(c*.25,1.);
+}`;
+const diffuse = `
+varying vec2 coord;
+uniform sampler2D image;
+uniform vec2 stride;
+void main(){
+  vec2 a=stride*1.260172, b=stride*3.080538;
+  vec3 c=texture2D(image,coord).rgb*.332490;
+  c+=(texture2D(image,coord+a).rgb+texture2D(image,coord-a).rgb)*.317268;
+  c+=(texture2D(image,coord+b).rgb+texture2D(image,coord-b).rgb)*.016487;
+  gl_FragColor=vec4(c,1.);
+}`;
+
 const display =
   contact +
   layers +
   `
 varying vec2 coord;
 uniform sampler2D meter;
-vec3 spread(float mip){
-  vec2 stepSize=exp2(mip)*.71/vec2(textureSize(hdr,0));
-  vec2 a=vec2(.92388,.38268)*stepSize;
-  vec2 b=vec2(-.38268,.92388)*stepSize;
-  return (radiance(coord+a,mip,0.) + radiance(coord-a,mip,0.)
-        + radiance(coord+b,mip,0.) + radiance(coord-b,mip,0.))*.25;
-}
+uniform sampler2D narrow, mediumGlow, broad;
 void main(){
-  vec3 c=radiance(coord,0.,ambientOcclusion(coord));
-  vec3 glow=spread(2.5)*.064+spread(4.5)*.079+spread(6.6)*.063;
+  vec3 c=radiance(coord,ambientOcclusion(coord));
+  vec3 glow=texture2D(narrow,coord).rgb*.064+texture2D(mediumGlow,coord).rgb*.079
+           +texture2D(broad,coord).rgb*.063;
   float ev=texture2D(meter,vec2(.5)).r;
   float vignette=.927-.96*dot(coord-.5,coord-.5);
   c=max(vec3(0.),(c+glow)*exp2(ev)*vignette);
+  // Independently compressing each channel can turn a brilliant red
+  // pupil yellow as even the small green component reaches the shoulder.
+  // Limit exposure in common for saturated spectra. Reserve a neutral
+  // highlight for the centre of a source many stops beyond display white.
+  float peak=max(.00001,max(c.r,max(c.g,c.b)));
+  float chroma=1.-min(c.r,min(c.g,c.b))/peak;
+  float weight=smoothstep(.72,.99,chroma);
+  float glare=.55*weight*smoothstep(1.,9.,log2(peak));
+  c*=mix(1.,inversesqrt(1.+.16*peak*peak),weight);
   c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+  c=mix(c,vec3(1.),glare);
   float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
   gl_FragColor=vec4(pow(c,vec3(.4545))+(grain-.5)*.013,1.);
 }`;
@@ -88,7 +119,16 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
   renderer.setRenderTarget(null);
   const scene = new T.PlaneGeometry(2, 2);
   const flat = new T.OrthographicCamera();
+  const levels = [4, 16, 64].map((scale) => ({
+    scale,
+    source: meter(),
+    horizontal: meter(),
+    halo: meter(),
+  }));
   const uniforms = {
+    narrow: { value: levels[0]!.halo.texture },
+    mediumGlow: { value: levels[1]!.halo.texture },
+    broad: { value: levels[2]!.halo.texture },
     hdr: { value: frame.texture },
     airImage: { value: null as T.Texture | null },
     throughAir: { value: false },
@@ -101,6 +141,21 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     adaptation: { value: 0 },
     meter: { value: next.texture },
   };
+  const reduction = {
+    hdr: { value: frame.texture },
+    airImage: uniforms.airImage,
+    throughAir: { value: false },
+    quarterStep: { value: new T.Vector2() },
+  };
+  const filter = { image: { value: frame.texture }, stride: { value: new T.Vector2() } };
+  const smaller = new T.Mesh(
+    scene,
+    new T.ShaderMaterial({ uniforms: reduction, vertexShader, fragmentShader: reduce }),
+  );
+  const blur = new T.Mesh(
+    scene,
+    new T.ShaderMaterial({ uniforms: filter, vertexShader, fragmentShader: diffuse }),
+  );
   const horizon = new T.Mesh(
     scene,
     new T.ShaderMaterial({ uniforms, vertexShader, fragmentShader: horizons }),
@@ -122,6 +177,28 @@ export function vision(renderer: T.WebGLRenderer, frame: T.WebGLRenderTarget, ca
     local.setSize(Math.ceil(frame.width / 2), Math.ceil(frame.height / 2));
     renderer.setRenderTarget(local);
     renderer.render(horizon, flat);
+    let input = frame;
+    for (const { scale, source, horizontal, halo } of levels) {
+      const w = Math.ceil(frame.width / scale),
+        h = Math.ceil(frame.height / scale);
+      source.setSize(w, h);
+      horizontal.setSize(w, h);
+      halo.setSize(w, h);
+      reduction.hdr.value = input.texture;
+      reduction.throughAir.value = input === frame && !!air;
+      reduction.quarterStep.value.set(0.25 / w, 0.25 / h);
+      renderer.setRenderTarget(source);
+      renderer.render(smaller, flat);
+      filter.image.value = source.texture;
+      filter.stride.value.set(1 / w, 0);
+      renderer.setRenderTarget(horizontal);
+      renderer.render(blur, flat);
+      filter.image.value = horizontal.texture;
+      filter.stride.value.set(0, 1 / h);
+      renderer.setRenderTarget(halo);
+      renderer.render(blur, flat);
+      input = halo;
+    }
     renderer.setRenderTarget(next);
     renderer.render(measure, flat);
     renderer.setRenderTarget(null);

@@ -1,3 +1,6 @@
+import { pencil } from './pencil.ts';
+import { delivered, duct } from './relay.ts';
+import { goldLight } from './guides.ts';
 import { dry, extinction } from './transport.ts';
 import { finishes } from './finishes.ts';
 import * as T from 'three';
@@ -63,7 +66,10 @@ function alcove(material: T.Material) {
     f = new Mason();
   f.slab(-28, -57, 22, 30, 0x585554);
   f.slab(-14.5, -57, 5, 4.4);
-  m.tread(thresholds.mirror);
+  // A continuous pressure plate carries a glass spine. Leave the duct
+  // exposed through the centre so the strands reach the head in view.
+  const [tx, tz, tw, td] = thresholds.mirror;
+  for (const s of [-1, 1]) m.tread([tx, tz + (s * (td + 0.4)) / 2, tw, (td - 0.4) / 2], 1, false);
   m.box(-14.5, 4.15, -57, 5, 0.3, 4.4, iron);
   m.box(-28, 12.12, -57, 22, 0.24, 30, iron);
   m.box(-39.12, 6, -57, 0.24, 12, 30, stone);
@@ -130,6 +136,8 @@ const vector = (v: T.Vector3) =>
   ')';
 const fragment =
   extinction +
+  goldLight +
+  duct +
   `
 centroid varying vec3 p;
 varying vec3 n;
@@ -143,7 +151,7 @@ uniform vec4 spots[${apertureCount}];
 uniform vec2 interruption[${apertureCount}];
 const vec3 source=${vector(emitter)};
 const vec3 target=${vector(receiver)};
-const vec3 white=vec3(1.,.817,.558);
+
 const vec3 ambient=vec3(.043,.056,.076);
 const float sourceR=${lampRadius};
 const float targetR=${globeRadius};
@@ -165,21 +173,21 @@ vec3 stone(vec3 q,vec3 nn,vec3 view,int kind,vec3 base){
   nn=relief(q,nn,finish.height);
   base*=finish.colour;
   float occ=nn.y>.64?.31+.69*smoothstep(.02,.53,length(q.xz-eye.xz)):.36+.64*smoothstep(0.,1.28,q.y);
-  vec3 light=ambient*(.052+.33*flux);
-  light+=white*(.62*flux*irradiance(source,q,nn,2.4)+1.14*received*irradiance(target,q,nn,2.7));
+  vec3 light=ambient*(.085+.93*flux);
+  light+=sodium*(1.75*flux*irradiance(source,q,nn,2.4)+3.14*received*irradiance(target,q,nn,2.7));
   // Only illuminated patches of the imperfect silver scatter light.
   for(int i=0;i<${apertureCount};i++){
     vec3 at=spots[i].xyz;
     float leg=distance(at,source);
     float lit=interruption[i].x<leg?interruption[i].y:1.;
-    light+=white*spots[i].w*lit*clearPath(leg)*.023*irradiance(at,q,nn,3.8);
+    light+=sodium*spots[i].w*lit*clearPath(leg)*.081*irradiance(at,q,nn,3.8);
   }
-  light+=vec3(.84,.338,.11)*jetFlux*.36*irradiance(vec3(-11.,2.7,-57.),q,nn,3.8);
+  light+=sodium*jetFlux*.57*irradiance(vec3(-11.,2.7,-57.),q,nn,3.8);
   vec3 colour=base*light*occ;
   if(kind==1){
     vec3 incoming=normalize(target-q);
     float falloff=4./(4.+dot(q-target,q-target));
-    colour+=base*white*received*falloff*glossLobe(nn,view,incoming,.44);
+    colour+=base*sodium*received*falloff*glossLobe(nn,view,incoming,.44);
   }
   if(kind==1||kind==4)colour+=light*(.16+.42*flux)*pow(1.-abs(dot(view,nn)),3.);
   return colour;
@@ -194,13 +202,13 @@ vec3 lampSurface(vec3 q,vec3 view){
   float rim=bell(belt-.235,.018)+bell(belt-.315,.013);
   float cover=1.-smoothstep(.17,.18,belt);
   float lit=flux*(.83+.17*cos(32.*dir.x));
-  colour+=white*(lit*(.39*cover+.084)+.085*rim);
-  colour+=white*lit*.5*pow(1.-abs(dot(view,dir)),2.);
+  colour+=sodium*(lit*(.39*cover+.084)+.085*rim*flux);
+  colour+=sodium*lit*.5*pow(1.-abs(dot(view,dir)),2.);
   for(int i=0;i<${apertureCount};i++){
     vec3 outDir=normalize(spots[i].xyz-source);
     float d=distance(outDir,dir);
     colour*=.16+.84*smoothstep(.072,.095,d);
-    colour+=white*(.22*bell(d-.087,.012)+spots[i].w*(29.*bell(d,.04)+1.52*bell(d,.137)));
+    colour+=sodium*(.22*flux*bell(d-.087,.012)+spots[i].w*(29.*bell(d,.04)+1.52*bell(d,.137)));
   }
   return colour;
 }
@@ -214,53 +222,40 @@ vec3 glass(vec3 q,vec3 view){
     float d=distance(normal,dir);
     light+=.91*clearPath(pathLength-targetR)*spots[i].w*interruption[i].y*(9.*bell(d,.054)+.33*bell(d,.18)+.075*bell(d,.66));
   }
-  return colour+white*light+vec3(1.,.63,.32)*received*.113;
+  return colour+sodium*light+sodium*received*.113;
 }
 
-// Closest approach of a finite sightline to a pencil of light. Integrate
-// a transverse Gaussian, clipping it at the two ends and at any occluder.
-float pencil(vec3 ro,vec3 rd,float farClip,vec3 a,vec3 axis,float len,
-              vec2 limits,float waist,float slope,float power){
-  vec3 origin=ro-a;
-  float along=dot(origin,axis);
-  float ca=dot(axis,rd);
-  float sin2=max(.00001,1.-ca*ca);
-  float t=clamp((ca*along-dot(origin,rd))/sin2,.0,farClip);
-  float u=clamp(along+ca*t,limits.x,limits.y);
-  t=clamp(dot(axis*u-origin,rd),0.,farClip);
-  vec3 delta=origin+rd*t-axis*u;
-  float d2=dot(delta,delta);
-  float w=length(vec2(waist,slope*u));
-  float w2=w*w;
-  if(d2>11.*w2)return 0.;
-  float lengthThrough=min(min(farClip,len),w*inversesqrt(sin2));
-  float visible=.5+.5*smoothstep(0.,lengthThrough,min(t,farClip-t));
-  float sourcePath=a.z==source.z?u:pathLength-u;
-  return power*visible*lengthThrough*.0081*exp(-d2/w2)*clearPath(sourcePath+t)/max(.0001,w2);
-}
+${pencil}
 vec3 atmosphere(vec3 ro,vec3 rd,float limit){
-  if(flux<.0001||abs(ro.x+28.)>abs(rd.x)*limit+.74)return vec3(0.);
+  if(flux<.0001)return vec3(0.);
+  float nearX=ro.x-source.x,farX=nearX+rd.x*limit;
+  float lo=min(nearX,farX),hi=max(nearX,farX);
   float sum=0.;
   for(int i=0;i<${apertureCount};i++){
     float power=spots[i].w;
     if(power<=0.)continue;
     vec3 mid=spots[i].xyz;
     float a=length(mid-source),b=pathLength-a;
+    // Bound the entire diverging fan, including the lateral sweep
+    // of each aperture, on both sides of the reflection.
+    float skew=mid.x-source.x;
+    float radius=3.61*(.008*max(1.,b/a)+${divergence}*a);
+    if(hi<min(0.,skew)-radius||lo>max(0.,skew)+radius)continue;
     vec2 block=interruption[i];
     float slope=${divergence};
     float ca=dot(normalize(mid-source),rd);
-    float incoming=power*(.91+.88*pow(max(0.,-ca),5.));
+    float incoming=power*2.8*(.91+.88*pow(max(0.,-ca),5.));
     float cb=dot(normalize(mid-target),rd);
-    float returned=power*.91*(.81+.88*pow(max(0.,cb),5.));
-    sum+=pencil(ro,rd,limit,source,(mid-source)/a,a,vec2(sourceR,a),.008,slope,incoming*block.y);
-    sum+=pencil(ro,rd,limit,target,(mid-target)/b,b,vec2(targetR,b),.008*b/a,slope*a/b,returned*block.y);
+    float returned=power*2.8*.91*(.81+.88*pow(max(0.,cb),5.));
+    sum+=pencil(ro,rd,limit,source,(mid-source)/a,vec2(sourceR,a),.008,slope,incoming*block.y,false);
+    sum+=pencil(ro,rd,limit,target,(mid-target)/b,vec2(targetR,b),.008*b/a,slope*a/b,returned*block.y,true);
     if(block.y<1.){
-      sum+=pencil(ro,rd,limit,source,(mid-source)/a,a,vec2(sourceR,min(a,block.x)),.008,slope,incoming*(1.-block.y));
+      sum+=pencil(ro,rd,limit,source,(mid-source)/a,vec2(sourceR,min(a,block.x)),.008,slope,incoming*(1.-block.y),false);
       if(block.x>a)
-        sum+=pencil(ro,rd,limit,target,(mid-target)/b,b,vec2(pathLength-block.x,b),.008*b/a,slope*a/b,returned*(1.-block.y));
+        sum+=pencil(ro,rd,limit,target,(mid-target)/b,vec2(pathLength-block.x,b),.008*b/a,slope*a/b,returned*(1.-block.y),true);
     }
   }
-  return white*sum;
+  return sodium*sum;
 }
 float sphere(vec3 q,vec3 d,vec3 at,float radius){
   vec3 v=q-at;
@@ -303,7 +298,7 @@ vec3 reflected(vec3 q,vec3 d){
   vec3 ray=d;ray.xz=rotate*ray.xz;
   float face=box(local,ray,vec3(0.,1.63,-.02),vec3(.215,.215,.19));
   float body=box(local,ray,vec3(0.,.73,0.),vec3(.28,.725,.18));
-  if(face<farClip){farClip=face;colour=white*(.013+.18*flux);}
+  if(face<farClip){farClip=face;colour=sodium*(.013+.18*flux);}
   if(body<farClip){farClip=body;colour=vec3(.004);}
   return colour*clearPath(farClip)+atmosphere(q,d,farClip);
 }
@@ -324,7 +319,7 @@ void main(){
       float r=distance(p,spots[i].xyz);
       float size=${divergence}*distance(spots[i].xyz,source);
       float before=interruption[i].x<distance(spots[i].xyz,source)?interruption[i].y:1.;
-      colour+=white*spots[i].w*clearPath(distance(p,source))*before*(1.62*bell(r,size)+.125*bell(r,size*2.85));
+      colour+=sodium*spots[i].w*clearPath(distance(p,source))*before*(1.62*bell(r,size)+.125*bell(r,size*2.85));
     }
   }
   if(kind==4)colour=lampSurface(p,view);
@@ -334,14 +329,18 @@ void main(){
     vec2 uv=.5+.5*clip.xy/clip.w;
     uv.x=1.-uv.x;
     vec3 image=textureLod(reflectedFloor,uv+vec2(.002,.011)*hash(p.xz*32.),1.6).rgb;
-    colour=mix(colour,image,.044+.44*pow(1.-abs(view.y),5.));
+    colour=mix(underGlass(p,view,colour),image,.044+.44*pow(1.-abs(view.y),5.));
   }
   colour=mix(ambient*(.031+.15*flux),colour,clearPath(dist));
   colour+=atmosphere(ro,-view,dist);
   gl_FragColor=vec4(colour,1.);
 }`;
 
-export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group) {
+export function reflector(
+  uniforms: Record<string, T.IUniform>,
+  person: T.Group,
+  jetState: T.IUniform<T.Vector4[]>,
+) {
   const spots = Array.from({ length: apertureCount }, () => new T.Vector4());
   const interruption = Array.from({ length: apertureCount }, () => new T.Vector2());
   const flux = { value: 0 },
@@ -352,6 +351,7 @@ export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group)
     fragmentShader: fragment,
     uniforms: {
       ...uniforms,
+      jetState,
       flux,
       received,
       heading,
@@ -364,23 +364,32 @@ export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group)
   const group = new T.Group();
   group.add(structure, floor);
   const ray = new T.Raycaster();
-  const pattern = Array.from({ length: 32 }, (_, i) => {
+  const bounds = new T.Box3(),
+    envelope = new T.Box3();
+  const rayCount = 128;
+  const pattern = Array.from({ length: rayCount }, (_, i) => {
     const a = 2.39996323 * i;
-    const r = divergence * Math.sqrt(-Math.log(1 - (i + 0.5) / 32));
+    const r = divergence * Math.sqrt(-Math.log(1 - (i + 0.5) / rayCount));
     return new T.Vector2(r * Math.cos(a), r * Math.sin(a));
   });
-  function visibility(angle: number, phi: number, out: T.Vector2) {
+  function visibility(angle: number, phi: number, central: ReturnType<typeof reflectAt>, out: T.Vector2) {
     out.set(2 * major, 1);
-    if (Math.abs(person.position.x - centre.x) > 1.1) return;
+    if (bounds.isEmpty()) return;
+    // The scattering cone may be well off centre. Test both arms
+    // against the current pose before resolving individual sample rays.
+    envelope.copy(bounds).expandByScalar(4 * divergence * central.distance);
+    ray.set(emitter, central.incoming);
+    const incident = ray.ray.intersectsBox(envelope);
+    ray.set(central.at, central.outgoing);
+    if (!incident && !ray.ray.intersectsBox(envelope)) return;
     let count = 0,
       total = 0;
     for (const delta of pattern) {
-      const theta = angle + delta.x;
-      const { at, distance, incoming, outgoing } = reflectAt(theta, phi + delta.y / Math.sin(theta));
+      const { at, distance, incoming, outgoing } = reflectAt(angle, phi, delta.x, delta.y);
       ray.set(emitter, incoming);
       ray.near = lampRadius;
       ray.far = distance;
-      const before = ray.intersectObject(person)[0];
+      const before = ray.ray.intersectsBox(bounds) && ray.intersectObject(person)[0];
       if (before) {
         count++;
         total += before.distance;
@@ -389,7 +398,7 @@ export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group)
       ray.set(at, outgoing);
       ray.near = 0;
       ray.far = 2 * major - distance - globeRadius;
-      const after = ray.intersectObject(person)[0];
+      const after = ray.ray.intersectsBox(bounds) && ray.intersectObject(person)[0];
       if (after) {
         count++;
         total += distance + after.distance;
@@ -405,14 +414,17 @@ export function reflector(uniforms: Record<string, T.IUniform>, person: T.Group)
   function prepare() {
     heading.value = person.rotation.y;
     person.updateMatrixWorld(true);
+    bounds.setFromObject(person);
     let total = 0,
       light = 0;
     for (let i = 0; i < spots.length; i++) {
-      const { angle, phi, power } = drum(elapsed, i);
-      const { at } = reflectAt(angle, phi);
+      const { angle, phi, power: opening } = drum(elapsed, i);
+      const power = delivered(i, jetState.value[i]!.w, opening);
+      const central = reflectAt(angle, phi);
+      const { at } = central;
       spots[i]!.set(at.x, at.y, at.z, power);
       const sample = interruption[i]!;
-      if (power > 0) visibility(angle, phi, sample);
+      if (power > 0) visibility(angle, phi, central, sample);
       else sample.set(2 * major, 1);
       total += power;
       light += power * sample.y;

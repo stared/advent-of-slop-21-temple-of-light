@@ -27,7 +27,7 @@ function solarSamples() {
       const mu = Math.sqrt(Math.max(0, 1 - u * u - v * v));
       rays.push({ u, v, weight: 0.4 + 0.6 * mu });
     }
-  const output: T.Vector2[] = [];
+  const output: { ray: T.Vector2; covariance: T.Vector3 }[] = [];
   function divide(group: typeof rays, n: number) {
     let u = 0,
       v = 0,
@@ -55,7 +55,18 @@ function solarSamples() {
           sample = point;
         }
       }
-      output.push(direction(sample.u, sample.v));
+      // Each representative stands for a patch of sky. Preserve the
+      // second moments of the incoming slopes, including the covariance
+      // along the two curved limbs of the crescent.
+      const ray = direction(sample.u, sample.v);
+      const covariance = new T.Vector3();
+      for (const point of group) {
+        const { x, y } = direction(point.u, point.v).sub(ray);
+        covariance.x += point.weight * x * x;
+        covariance.y += point.weight * x * y;
+        covariance.z += point.weight * y * y;
+      }
+      output.push({ ray, covariance: covariance.divideScalar(w) });
       return;
     }
     const axis = maxX - minX > maxY - minY ? 'u' : 'v';
@@ -71,7 +82,39 @@ function solarSamples() {
   // march and the width coordinate of the long diffraction grating.
   return Array.from({ length: count }, (_, i) => output[(i * 13) % count]!);
 }
-export const sunlight = solarSamples();
+export const solarCells = solarSamples();
+export const sunlight = solarCells.map((cell) => cell.ray);
+
+// The derivative of smoothstep(-r,r,x) is a normalized symmetric
+// kernel with variance r²/5. Match it to the cell along the edge normal.
+// Both beam legs keep the same patch of sky.
+export const cellOptics = `
+const vec3 covariance[32]=vec3[32](${solarCells
+  .map(
+    (c) =>
+      'vec3(' +
+      c.covariance
+        .toArray()
+        .map((n) => n.toExponential(8))
+        .join(',') +
+      ')',
+  )
+  .join(',')});
+float solarWidth(int i,vec2 normal){
+  vec3 c=covariance[i];
+  return sqrt(max(1.e-14,5.*dot(c,vec3(normal.x*normal.x,2.*normal.x*normal.y,normal.y*normal.y))));
+}
+float edgeCoverage(float distanceToEdge,float span){
+  float r=max(.00001,span);
+  return 1.-smoothstep(-r,r,distanceToEdge);
+}
+float rectCoverage(vec2 offset,vec2 extent,float height,int i){
+  vec2 d=abs(offset)-extent;
+  vec2 r=max(vec2(.00001),abs(height)*sqrt(5.*covariance[i].xz));
+  vec2 openPart=1.-smoothstep(-r,r,d);
+  return openPart.x*openPart.y;
+}
+`;
 
 // An afocal Galilean relay above the ceiling. At the second lens,
 // incident slope b becomes M*b and the pupil diameter is divided by M.

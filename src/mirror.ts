@@ -17,11 +17,16 @@ export function mirrorCamera(
 ) {
   image.copy(eye);
   image.position.sub(origin).reflect(normal).add(origin);
-  image.up.applyQuaternion(eye.quaternion).reflect(normal);
+  // eye.up is the hint supplied to lookAt. For a virtual eye that hint
+  // is already world-space. Extract the actual basis from the orientation.
+  image.up.set(0, 1, 0).applyQuaternion(eye.quaternion).reflect(normal);
   image.lookAt(eye.getWorldDirection(axis).reflect(normal).add(image.position));
   image.updateMatrixWorld();
   plane.setFromNormalAndCoplanarPoint(normal, origin);
-  plane.constant -= 0.001;
+  // Horizontal reflectors are hidden during this pass. Keep one quarter
+  // millimetre of overlap so that precision at grazing angles cannot
+  // open a light leak underneath a flush frame or plinth.
+  plane.constant += normal.y === 1 ? 0.00025 : -0.001;
   plane.applyMatrix4(image.matrixWorldInverse);
   clip.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
   farCorner.set(Math.sign(clip.x), Math.sign(clip.y), 1, 1).applyMatrix4(image.projectionMatrixInverse);
@@ -77,4 +82,42 @@ export function reflectPatch(
   target.scissor.set(left, bottom, right - left, top - bottom);
   target.scissorTest = true;
   return mirrorCamera(eye, copy, centre, normal);
+}
+
+// A point on a horizontal reflector must lie below the horizon. Bound
+// every such primary ray, including those from an off-centre projection.
+// Pad for the largest normal displacement (.19 * .315 plus grain) and
+// bilinear sampling of levels up to mip 6 in the rough stone reflection.
+export function floorRows(eye: PerspectiveCamera, height: number) {
+  const m = eye.matrixWorld.elements,
+    lens = eye.projectionMatrix.elements;
+  if (m[5]! <= 0) return height;
+  const upper = m[9]! + (Math.abs(m[1]!) + Math.abs(m[1]! * lens[8]!)) / lens[0]!;
+  const top = ((upper * lens[5]!) / m[5]! - lens[9]! + 1) * 0.5;
+  if (top <= 0) return 0;
+  return Math.min(height, Math.ceil(height * (top + 0.07)) + 96);
+}
+
+// A second reflection reverses the first reflection's horizontal crop.
+// Floor and plate need not have the same resolution. Allow for the
+// displaced roughness lobe and the footprint of the roughest mip level.
+// Ripples can point outside that lobe, so retain their entire image.
+export function reflectedRegion(
+  eye: PerspectiveCamera,
+  plate: WebGLRenderTarget,
+  floor: WebGLRenderTarget,
+  ripples: boolean,
+) {
+  const { width: w, height: h } = floor;
+  const rows = floorRows(eye, h);
+  if (!rows) return false;
+  const box = plate.scissor;
+  const left = ripples ? 0 : Math.max(0, Math.floor(w * (1 - (box.x + box.z) / plate.width - 0.07)) - 24);
+  const right = ripples ? w : Math.min(w, Math.ceil(w * (1 - box.x / plate.width + 0.07)) + 24);
+  const bottom = ripples ? 0 : Math.max(0, Math.floor(h * (box.y / plate.height - 0.07)) - 24);
+  const top = ripples ? rows : Math.min(rows, Math.ceil(h * ((box.y + box.w) / plate.height + 0.07)) + 24);
+  if (bottom >= top || left >= right) return false;
+  floor.scissor.set(left, bottom, right - left, top - bottom);
+  floor.scissorTest = true;
+  return true;
 }

@@ -4,7 +4,6 @@ import { tilt } from './sun.ts';
 import { Vector3 } from 'three';
 import { fold, bend, toRain, foldNormal } from './crossing.ts';
 import { bins, angularLimit } from './bow.ts';
-import { sunlight } from './eclipse.ts';
 
 const vector = (v: Vector3) =>
   'vec3(' +
@@ -114,26 +113,27 @@ vec3 sharedAir(vec3 eyePos,vec3 dir,float stopAt){
 
 // Table in radiance per steradian. Integrate over the actual visible
 // crescent after reflection, since its azimuth changes along the sheet.
-const response = sunlight
-  .filter((_, i) => i % 2 === 0)
-  .map((s) => new Vector3(-s.x, -1, -s.y).normalize().reflect(foldNormal));
 export const dropletLight = `
 uniform sampler2D dropTable;
-vec3 primary(float cosine){
+vec3 phaseFunction(float cosine){
   float theta=acos(clamp(cosine,-1.,1.));
   float bin=clamp(theta*${bins / angularLimit}-.5,0.,${bins - 1}.);
   int k=min(${bins - 2},int(bin));
   return mix(texelFetch(dropTable,ivec2(k,0),0).rgb,
     texelFetch(dropTable,ivec2(k+1,0),0).rgb,bin-float(k));
 }
-vec3 bow(vec3 v){
-  float cosTheta=dot(-sunlightIntoRain,v);
-  if(cosTheta<.726)return vec3(0.);
-  if(cosTheta>.78)return primary(cosTheta);
-  vec3 sunRays[${response.length}]=vec3[](${response.map(vector).join(',')});
+// A shutter edge or the edge of the mirror may cut through the
+// crescent. Integrate the directions that actually reach this drop.
+vec3 dropLight(vec3 q,vec3 v,float background){
+  if(aboveMirror(q)<-.0002 || abs(q.y-turn.y)>1.34)return vec3(0.);
   vec3 sum=vec3(0.);
-  for(int i=0;i<${response.length};i++)sum+=primary(dot(-sunRays[i],v));
-  return max(vec3(0.),sum/${response.length}.);
+  for(int i=0;i<32;i++){
+    if(foldedRay(q,i)<=0.)continue;
+    vec3 incoming=normalize(reflect(vec3(slopes[i].x,1.,slopes[i].y),mirrorNormal));
+    sum+=phaseFunction(dot(incoming,v))+background;
+  }
+  if(max(sum.r,max(sum.g,sum.b))<=0.)return vec3(0.);
+  return sum*mirrorPath(q)/32.;
 }
 // Single scattering integral through the drop curtain with extinction
 // before and after the event. Normalize for source-over compositing.

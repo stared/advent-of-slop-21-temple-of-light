@@ -67,11 +67,10 @@ export class Mason {
       kind,
     );
   }
-  tread([x, z, w, d]: Readonly<Footprint>, side = 1) {
+  tread([x, z, w, d]: Readonly<Footprint>, side = 1, across = w > d) {
     this.box(x * side, 0.003, z, w * 2, 0.006, d * 2, iron, metal);
     this.box(x * side, 0.008, z, w * 2 - 0.08, 0.008, d * 2 - 0.08, limestone);
     for (const s of [-1, 1]) {
-      const across = w > d;
       for (const inset of [0.06, 0.2]) {
         const edge = inset === 0.06 ? 0.084 : 0.024;
         const dx = across ? 0 : s * (w - inset),
@@ -270,6 +269,7 @@ export function vaults(material: T.ShaderMaterial) {
   m.box(0, 10.1, -57, 24, 0.2, 14, dark);
   m.box(0, 7, -65.5, 24, 6, 3, dark);
   f.slab(0, -65.5, 4.4, 3);
+  m.tread(thresholds.jetReturn);
   const gallery = m.mesh(material);
   // A low folded approach to the grating. The blue strip beyond the
   // second corner is seen in the first silver plate from the jet aisle.

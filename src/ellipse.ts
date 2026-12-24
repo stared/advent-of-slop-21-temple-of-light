@@ -28,12 +28,21 @@ export function normal(p: Vector3) {
 // A ray leaves the northern focus at elevation alpha, with azimuth phi
 // around the major axis. The polar equation gives the first intersection.
 // Compute the outgoing direction by specular reflection, independent of F2.
-export function reflectAt(alpha: number, phi = 0) {
+export function reflectAt(alpha: number, phi = 0, da = 0, db = 0) {
   const incoming = new Vector3(
     Math.sin(alpha) * Math.sin(phi),
     Math.sin(alpha) * Math.cos(phi),
     Math.cos(alpha),
   );
+  if (da || db) {
+    // Offset in the tangent plane of the actual port. Perturbing
+    // longitude by 1/sin(alpha) distorts the beam near the end stops.
+    const side = Math.cos(alpha) * da;
+    incoming.x += side * Math.sin(phi) + db * Math.cos(phi);
+    incoming.y += side * Math.cos(phi) - db * Math.sin(phi);
+    incoming.z -= Math.sin(alpha) * da;
+    incoming.normalize();
+  }
   const distance = (minor * minor) / (major - focus * incoming.z);
   const at = emitter.clone().addScaledVector(incoming, distance);
   const outgoing = incoming.clone().reflect(normal(at));
@@ -41,7 +50,7 @@ export function reflectAt(alpha: number, phi = 0) {
 }
 
 // Nine apertures in a common rocking drum. A second sleeve opens from
-// the first port outward, exposing the same lamp through successively more holes.
+// the first port outward, exposing the individual fibre outputs in sequence.
 export function drumDirection(i: number, pitch: number) {
   // Separate rows on the shell. Its axle runs along x, keeping the
   // lateral component of each exit direction constant during the sweep.

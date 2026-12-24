@@ -1,8 +1,13 @@
+import { delivered, pickup, halfWalk, track, lengths } from '../src/relay.ts';
+import { arches, transmitted, schedule } from '../src/jet.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import { vaults } from '../src/vault.ts';
-import { cloister } from '../src/return.ts';
+import { build } from '../src/hall.ts';
+import { homePlate } from '../src/route.ts';
+import { centreZ } from '../src/wake.ts';
+import { angleMirrors, cloister } from '../src/return.ts';
 import { reflector } from '../src/reflector.ts';
 import {
   reflectAt,
@@ -25,7 +30,8 @@ import { ground, court } from '../src/courtPlan.ts';
 const mat = new T.MeshBasicMaterial({ side: T.DoubleSide });
 const gallery = vaults(mat);
 const east = cloister(mat);
-const west = reflector({}, new T.Group());
+const jetState = { value: arches.map(() => new T.Vector4()) };
+const west = reflector({}, new T.Group(), jetState);
 west.group.updateMatrixWorld(true);
 const V = T.Vector3;
 function first(mesh, start, dir, near = 0.0001, far = 100) {
@@ -126,4 +132,113 @@ test('the baffle hides the pump from the approach and admits an overhead inspect
   }
   assert.ok(!visible(32, -7.5));
   assert.ok(visible(32, 4));
+});
+
+test('each water interruption removes its own outgoing ray, reflection and share at the second focus', () => {
+  assert.equal(arches.length, apertureCount);
+  west.advance(24, -15.2, -57);
+  const u = west.material.uniforms;
+  function paint(time) {
+    jetState.value.forEach((v, i) => (v.w = transmitted(time, i)));
+    west.prepare();
+    return u.spots.value.map((p) => p.w);
+  }
+  const whole = paint(15);
+  const peak = u.received.value;
+  for (const [i, t] of schedule.entries()) {
+    const power = delivered(i, 1, 1);
+    assert.ok(power < pickup && power > 0);
+    assert.equal(power, whole[i]);
+    const cut = paint(t.cut + 0.1);
+    assert.equal(cut[i], 0);
+    for (let k = 0; k < cut.length; k++) if (k !== i) assert.equal(cut[k], whole[k]);
+    assert.ok(u.received.value < peak && u.received.value > 0);
+    assert.equal(paint(t.cut + t.duration)[i], 0);
+    assert.equal(paint(t.cut + t.duration + 1)[i], whole[i]);
+  }
+});
+
+test('the relay cannot transmit with the input diverted or its aperture closed', () => {
+  for (let i = 0; i < apertureCount; i++) {
+    assert.equal(delivered(i, 1, 0), 0);
+    assert.equal(delivered(i, 0, 1), 0);
+    assert.ok(delivered(i, 0.68, 0.57) < 0.68 * pickup * 0.57);
+  }
+});
+
+test('the buried runs start at the receiving bells, meet tangentially and never cross', () => {
+  const delta = 0.0001;
+  for (const [i, arch] of arches.entries()) {
+    assert.ok(Math.abs(track(i, 3.45) - arch.z) < 1e-10);
+    assert.ok(lengths[i] > 34 && lengths[i] < 40);
+    for (const x of [-halfWalk, halfWalk]) {
+      assert.ok(Math.abs(track(i, x + delta) - track(i, x - delta)) < 1e-8);
+    }
+    if (i > 0)
+      for (let x = -3.45; x <= 3.45; x += 0.01) {
+        const offset = track(i - 1, x) - track(i, x);
+        const slope = (track(i, x + delta) - track(i, x - delta)) / (2 * delta);
+        assert.ok(offset / Math.hypot(1, slope) > 0.072);
+      }
+  }
+});
+
+test('a moving obstruction can interrupt an outer beam on either side of the curved mirror', () => {
+  const block = new T.Mesh(new T.BoxGeometry(1, 1, 1), mat);
+  const object = new T.Group();
+  object.add(block);
+  const feeds = { value: arches.map(() => new T.Vector4(0, 0, 0, 1)) };
+  const room = reflector({}, object, feeds);
+  const i = 4;
+  room.advance(30, -15.2, -57);
+  const { angle, phi } = drum(30, i);
+  const { at, distance } = reflectAt(angle, phi);
+  const u = room.material.uniforms;
+  for (const [end, sign] of [
+    [emitter, -1],
+    [receiver, 1],
+  ]) {
+    object.position.copy(at).lerp(end, 0.1);
+    object.position.x -= 0.25;
+    assert.ok(Math.abs(object.position.x - emitter.x) > 1.1);
+    room.prepare();
+    const cut = u.interruption.value[i];
+    assert.ok(cut.y < 0.02);
+    assert.ok((cut.x - distance) * sign > 0);
+    object.position.x -= 2;
+    room.prepare();
+    assert.equal(cut.y, 1);
+  }
+});
+
+test('the return mirror connects the two light axes through the actual open doorways', () => {
+  const entry = build(mat);
+  const plate = angleMirrors[1];
+  const a = new V(0, 1.62, centreZ),
+    b = new V(court.x, 1.62, court.z);
+  entry.hall.updateMatrixWorld(true);
+  assert.ok(first(entry.hall, a, plate.centre.clone().sub(a))?.distance < 16);
+  entry.eastDoors.forEach((leaf, i) => (leaf.position.z += (i === 0 ? -1 : 1) * 2.24));
+  entry.hall.updateMatrixWorld(true);
+  for (const height of [0.74, 1.62, 2.7]) {
+    const target = new V(homePlate.axisX, height, homePlate.axisZ);
+    for (const [from, to] of [
+      [a, b],
+      [b, a],
+    ]) {
+      const start = from.clone().setY(height),
+        end = to.clone().setY(height);
+      const dir = target.clone().sub(start).normalize();
+      const hit = first(east.structure, start, dir);
+      assert.ok(hit && hit.point.distanceTo(target) < 0.00001);
+      const reflected = dir.clone().reflect(plate.normal);
+      assert.ok(
+        hit.point.clone().addScaledVector(reflected, hit.point.distanceTo(end)).distanceTo(end) < 0.00001,
+      );
+      for (const object of [entry.hall, chamber]) {
+        assert.ok(!first(object, start, dir, 0.001, start.distanceTo(target)));
+        assert.ok(!first(object, hit.point, reflected, 0.001, hit.point.distanceTo(end)));
+      }
+    }
+  }
 });

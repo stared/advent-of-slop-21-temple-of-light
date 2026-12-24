@@ -1,9 +1,18 @@
 import { closedEdge, well } from './oculus.ts';
 import { tilt } from './sun.ts';
 import { poolMesh } from './basin.ts';
-import { bathX, coping, poolWidth, poolLength, paddle, westBank } from './wake.ts';
-import { sourceX, sourceY, screenX, screenY, separation } from './lanterns.ts';
-import { loadStep, panelX, sheetSpacing } from './polariscope.ts';
+import {
+  groundGlass,
+  frontBathX,
+  frontWidth,
+  bathX,
+  coping,
+  poolWidth,
+  poolLength,
+  paddle,
+  westBank,
+} from './wake.ts';
+import { loadStep, panelX, sheetSpacing, frontExtent, backExtent } from './polariscope.ts';
 import * as T from 'three';
 import { collector, optics, pivot } from './eclipse.ts';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -51,10 +60,7 @@ function batch(mat: T.Material) {
 const doorTread = { edge: 22.42, width: 4.48, stone: 0x83796b };
 export const northTread = { edge: -15.1, width: 4.2, stone: 0xb8ac95 };
 const treadDepth = 2.2;
-export const sidePanels = [
-  { x: -10.64, z: 0.86, halfWidth: 4.08, halfDepth: 4.38 },
-  { x: 9.89, z: 0, halfWidth: 3.33, halfDepth: 5.52 },
-];
+export const panelTread = { x: 9.89, z: 0, halfWidth: 3.33, halfDepth: frontExtent + 0.12 };
 
 export function contacts(x: number, z: number) {
   const on = ({ edge, width }: typeof doorTread) =>
@@ -92,8 +98,6 @@ export function build(mat: T.Material) {
     0xffffff,
     14,
   );
-  // The normally clear plane carries the returning instrument.
-  add(new T.CircleGeometry(well.radius, 256).rotateX(Math.PI / 2), well.x, well.y, well.z, iron, 15);
   ring(well.x, well.y - 0.004, well.z, well.radius + 0.096, 0.09, bronze, 1, true);
   // A low service passage, sunk through the thick south wall.
   box(0, 9.3, 19.5, 30, 11.4, 1);
@@ -109,15 +113,16 @@ export function build(mat: T.Material) {
     }
     // Long edges of the shallow evaporation channels.
     for (const end of [-1, 1]) {
-      const x = (end < 0 ? bathX : 4.75) * s,
-        z = end * 8.5;
+      const x = (end < 0 ? bathX : frontBathX) * s,
+        z = end * 8.5,
+        width = end < 0 ? poolWidth : frontWidth;
       for (const q of [-1, 1]) {
-        const rim = x + (q * (poolWidth + coping.width)) / 2;
+        const rim = x + (q * (width + coping.width)) / 2;
         box(rim, coping.top - 0.075, z, coping.width, 0.15, 12.32, basalt);
         box(rim, 0.15, z, 0.021, 0.009, 12.32, 0x705238, 1);
-        box(x, 0.074, z + q * 6.1, 2.2, 0.15, 0.12, basalt);
+        box(x, 0.074, z + q * 6.1, width + 0.04, 0.15, 0.12, basalt);
       }
-      obstacles.push([x, z, 1.2, 6.16]);
+      obstacles.push([x, z, width / 2 + coping.width, 6.16]);
     }
     if (s < 0) box(15.1 * s, 7.5, 0, 0.2, 15, 38);
     else {
@@ -126,7 +131,7 @@ export function build(mat: T.Material) {
       box(15.1, 2, 5.1, 0.2, 4, 27.8);
       for (const end of [-1, 1]) box(14.98, 2, -11 + end * 2.235, 0.06, 4, 0.07, bronze, 1);
     }
-    for (const z of [-16, 8, 13, 17]) {
+    for (const z of [-16, 9, 13, 17]) {
       if (s < 0 && z === -16) continue;
       const x = 10.7 * s;
       obstacles.push([x, z, 1.05, 1.12]);
@@ -164,14 +169,35 @@ export function build(mat: T.Material) {
   const lower = pivot.y - half - 0.82,
     upper = pivot.y + half + 0.075;
   const width = 7.5;
-  box(-7.74, lower * 0.5, pivot.z, 1.14, lower, width, 0x89796a);
+  // Splay the deep lower reveal so the reverse of the ground glass
+  // can be seen from the aisle and from the far edge of the bath.
+  const { base, top, halfWidth, x: plane } = groundGlass;
+  const rear = -8.31,
+    rim = -7.17,
+    height = top - base,
+    level = (base + top) / 2;
+  const sill = new T.BoxGeometry(rim - rear, base, width);
+  const corners = sill.attributes.position!;
+  for (let i = 0; i < corners.count; i++) {
+    if (corners.getX(i) < 0 && corners.getY(i) > 0) corners.setY(i, base / 2 - 2.73);
+  }
+  sill.computeVertexNormals();
+  add(sill, (rim + rear) * 0.5, base / 2, pivot.z, 0x89796a);
+  box(-7.74, (lower + top) * 0.5, pivot.z, 1.14, lower - top, width, 0x89796a);
+  for (const sign of [-1, 1]) {
+    const edge = halfWidth + 0.025;
+    box(-7.74, level, pivot.z + sign * (width / 2 + edge) * 0.5, 1.14, height, width / 2 - edge, 0x89796a);
+    box(plane - 0.14, level, pivot.z + sign * halfWidth, 0.31, height, 0.05, bronze, 1);
+    box(plane - 0.14, level + sign * height * 0.5, pivot.z, 0.31, 0.05, 2 * halfWidth + 0.04, bronze, 1);
+  }
+  box(plane - 0.006, level, pivot.z, 0.012, height, 2 * halfWidth, 0xf6f1e6, 18);
   box(-7.74, (15 + upper) * 0.5, pivot.z, 1.14, 15 - upper, width, 0x89796a);
   obstacles.push([-7.6, -7.5, 0.87, 3.75]);
   for (let i = -8; i <= 8; i++) {
     const z = pivot.z + i * 0.42;
     const relief = 0.1 + 0.14 * (0.5 + 0.5 * Math.cos(i * 0.78));
     for (const [y, h] of [
-      [lower * 0.5, lower],
+      [base * 0.5, base],
       [(15 + upper) * 0.5, 15 - upper],
     ] as const)
       box(-7.17 + relief / 2, y, z, relief, h, 0.381, 0x9a8b7b);
@@ -217,87 +243,38 @@ export function build(mat: T.Material) {
     box(s * 2.23, 2.1, -18.47, 0.05, 4.2, 0.038, bronze, 1);
   }
   box(0, 4.09, -18.75, 4.6, 0.22, 0.52, basalt);
-  // Shadow theatre. Three small sources share one patch of lime plaster.
-  const screenRadius = 3.18;
-  const cut = Math.asin((screenY - 0.026) / screenRadius);
-  const arc = Math.PI + 2 * cut;
-  const plaster = new T.Shape();
-  plaster.absarc(0, 0, screenRadius, -cut, Math.PI + cut, false);
-  plaster.closePath();
-  add(new T.ShapeGeometry(plaster, 96).rotateY(Math.PI / 2), screenX, screenY, 0, 0xe9e5d8, 8);
-  for (const [r, t, c] of [
-    [3.19, 0.041, iron],
-    [3.23, 0.017, bronze],
-    [3.28, 0.013, bronze],
-  ] as const) {
-    add(new T.TorusGeometry(r, t, 8, 192, arc).rotateZ(-cut).rotateY(Math.PI / 2), screenX, screenY, 0, c, 1);
-  }
-  for (let i = -1; i <= 1; i++) {
-    const z = i * separation;
-    const axis = new T.Vector3(screenX - sourceX, screenY - sourceY, -z).normalize();
-    const origin = new T.Vector3(sourceX + 0.026, sourceY, z);
-    const rotation = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1), axis);
-    const mount = (g: T.BufferGeometry, distance: number, colour: number, kind = 1) => {
-      const at = origin.clone().addScaledVector(axis, distance);
-      add(g.applyQuaternion(rotation), at.x, at.y, at.z, colour, kind);
-    };
-    obstacles.push([sourceX, z, 0.32, 0.295]);
-    const stem = sourceX + 0.095;
-    box(stem, 0.54, z, 0.204, 1.08, 0.32, basalt);
-    for (const s of [-1, 1]) {
-      box(stem, 0.59, z + 0.143 * s, 0.216, 1.04, 0.023, bronze, 1);
-      box(stem, 1.253, z + 0.253 * s, 0.14, 0.33, 0.041, iron, 1);
-      add(
-        new T.CylinderGeometry(0.082, 0.082, 0.14, 24).rotateX(Math.PI / 2),
-        stem,
-        1.279,
-        z + 0.24 * s,
-        bronze,
-        1,
-      );
-    }
-    for (const y of [0.044, 0.18, 1.03]) {
-      box(stem, y, z, 0.42, 0.056, 0.55, iron, 1);
-      box(stem, y + 0.032, z, 0.37, 0.017, 0.52, bronze, 1);
-    }
-    box(stem, 0.11, z, 0.34, 0.15, 0.46, basalt);
-    const barrel = (r1: number, r2: number, length: number, open = false) =>
-      new T.CylinderGeometry(r1, r2, length, 48, 1, open).rotateX(Math.PI / 2);
-    mount(barrel(0.201, 0.165, 0.33), -0.17, iron);
-    mount(barrel(0.217, 0.193, 0.049), -0.041, bronze);
-    mount(barrel(0.15, 0.16, 0.039), -0.351, bronze);
-    for (let k = 0; k < 6; k++) mount(barrel(0.19, 0.19, 0.015), -0.32 + 0.036 * k, basalt);
-    mount(barrel(0.285, 0.199, 0.32, true), 0.141, iron);
-    mount(barrel(0.193, 0.279, 0.32, true).scale(1, 1, -1), 0.141, iron);
-    mount(new T.TorusGeometry(0.282, 0.011, 8, 64), 0.301, bronze);
-    mount(new T.TorusGeometry(0.131, 0.007, 8, 56), 0.002, bronze);
-    // Flat square radiators behind thin field stops.
-    add(
-      new T.PlaneGeometry(0.15, 0.15).rotateY(-Math.PI / 2),
-      sourceX,
-      sourceY,
-      z,
-      [0xff2112, 0x15ff42, 0x2045ff][i + 1]!,
-      2,
-    );
-  }
   // A luminous diffuser behind two crossed sheets. Sheet intersections
   // are evaluated along view rays in the shader. Walk between their frames.
-  box(13.3, 2.84, 0, 0.24, 5.6, 10.8, diffuser, 2);
-  obstacles.push([13.3, 0, 0.12, 5.4]);
+  // Only the front emits. The backing is opaque on the return walk.
+  box(13.306, 2.9, 0, 0.228, 5.64, 10.8, basalt);
+  add(new T.PlaneGeometry(10.72, 5.56).rotateY(-Math.PI / 2), 13.18, 2.9, 0, diffuser, 2);
+  for (const z of [-5.36, 5.36]) {
+    box(13.3, 2.9, z, 0.24, 5.64, 0.06, iron, 1);
+    // Keep the edge readable from inside the narrow inspection aisle.
+    box(panelX, 2.9, Math.sign(z) * (frontExtent - 0.04), 0.09, 5.58, 0.04, iron, 1);
+    box(panelX + 0.048, 2.9, Math.sign(z) * (frontExtent - 0.04), 0.008, 5.58, 0.034, bronze, 1);
+  }
+  obstacles.push([13.3, 0, 0.12, backExtent]);
   for (const x of [panelX + sheetSpacing, panelX]) {
-    obstacles.push([x, 0, 0.055, 5.42]);
-    for (const y of [0.08, 5.72]) box(x, y, 0, 0.3, 0.16, 10.85, iron, 1);
-    for (let i = -3; i <= 3; i += 2) {
-      box(x, 2.9, i * 1.8, 0.11, 5.8, 0.047, bronze, 1);
-      box(x - 0.057, 2.9, i * 1.8, 0.01, 5.8, 0.02, iron, 1);
+    const extent = x === panelX ? frontExtent : backExtent;
+    obstacles.push([x, 0, 0.055, extent + 0.02]);
+    for (const y of [0.08, 5.72]) box(x, y, 0, 0.3, 0.16, 2 * extent + 0.05, iron, 1);
+    for (const z of [-extent, -1.8, 1.8, extent]) {
+      box(x, 2.9, z, 0.11, 5.8, 0.047, bronze, 1);
+      box(x - 0.057, 2.9, z, 0.01, 5.8, 0.02, iron, 1);
     }
   }
-  for (const z of [-5.4, 5.4]) {
-    box(13.23, 2.88, z, 0.47, 5.76, 0.11, basalt);
-    obstacles.push([13.23, z, 0.24, 0.055]);
+  // Deep returns shield the bare diffuser from the far bank. Leave
+  // enough room to walk between the two frames and inspect the source.
+  for (const sign of [-1, 1]) {
+    const z = sign * backExtent;
+    box(12.99, 2.88, z, 0.94, 5.76, 0.14, basalt);
+    obstacles.push([12.99, z, 0.47, 0.07]);
+    const end = sign * (frontExtent - 0.035);
+    box(panelX + 0.092, 2.9, end, 0.094, 5.8, 0.07, iron, 1);
+    obstacles.push([panelX + 0.092, end, 0.047, 0.035]);
   }
-  // Circular polymer panes held under diametral compression.
+  // Two compressed panes and a uniform wave plate. All three are held in yokes.
   for (const z of [-3.6, 0, 3.6]) {
     const angle = (loadStep * z) / 3.6;
     for (const [x, r, thickness, c] of [
@@ -313,6 +290,7 @@ export function build(mat: T.Material) {
       box(12.78, 2.9 + sign * 2.28, z, 0.18, 1.1, 0.18, iron, 1);
       box(12.78, 2.9 + sign * 1.78, z, 0.24, 0.14, 0.29, bronze, 1);
       box(12.78, 2.9 + sign * 2.25, z, 0.21, 0.76, 0.045, bronze, 1);
+      if (z > 0) continue;
       for (const [at, w, h, d, c] of [
         [1.579, 0.168, 0.104, 0.18, iron],
         [1.635, 0.19, 0.042, 0.216, bronze],
@@ -373,6 +351,7 @@ export function build(mat: T.Material) {
   }
   const architecture = new T.Group();
   architecture.add(batch(mat));
+  const { setStop, plate, diaphragm } = secondary(mat, architecture);
   const screws = [-1, 1].map((side) => {
     add(new T.CylinderGeometry(0.064, 0.064, 7, 32).rotateX(Math.PI / 2), 0, 0, 0, 0x88847b, 17);
     const screw = batch(mat);
@@ -437,10 +416,11 @@ export function build(mat: T.Material) {
   const pave = (x: number, z: number, w: number, d: number) => box(x, -0.11, z, w, 0.22, d, 0x676863, 3);
   pave(0, 0, 30, 4.8);
   for (const s of [-1, 1]) {
-    const x = s < 0 ? bathX : 4.75;
+    const x = s < 0 ? bathX : frontBathX,
+      width = s < 0 ? poolWidth : frontWidth;
     pave(0, s * 16.8, 30, 4.4);
-    pave(0, 8.5 * s, 2 * (x - poolWidth / 2), 12.2);
-    const edge = x + poolWidth / 2;
+    pave(0, 8.5 * s, 2 * (x - width / 2), 12.2);
+    const edge = x + width / 2;
     for (const side of [-1, 1]) pave((side * (15 + edge)) / 2, s * 8.5, 15 - edge, 12.2);
   }
   box(0, -0.11, 29, 5, 0.22, 20, 0x53585a, 3);
@@ -455,7 +435,8 @@ export function build(mat: T.Material) {
       box(side * (width / 2 - 0.06), 0.01, z, 0.068, 0.012, 2.04, bronze, 1);
     }
   }
-  for (const { x, z, halfWidth: w, halfDepth: d } of sidePanels) {
+  {
+    const { x, z, halfWidth: w, halfDepth: d } = panelTread;
     for (const s of [-1, 1]) {
       box(x + s * w, 0.007, z, 0.066, 0.013, d * 2, bronze, 1);
       box(x, 0.007, z + s * d, 2 * w, 0.013, 0.066, bronze, 1);
@@ -477,7 +458,15 @@ export function build(mat: T.Material) {
   architecture.add(plunger);
   for (const s of [-1, 1])
     for (const side of [-1, 1]) {
-      floor.add(poolMesh(mat, side * (s < 0 ? bathX : 4.75), s * 8.5, poolWidth, poolLength));
+      floor.add(
+        poolMesh(
+          mat,
+          side * (s < 0 ? bathX : frontBathX),
+          s * 8.5,
+          s < 0 ? poolWidth : frontWidth,
+          poolLength,
+        ),
+      );
     }
   const limestone = 0xcac6b9;
   box(0, 9.5, -19.1, 30, 11, 0.2, limestone);
@@ -510,5 +499,73 @@ export function build(mat: T.Material) {
     hall.add(leaf);
     return leaf;
   });
-  return { hall, architecture, screen, slide, setSlide, plunger, floor, wall, doors, northDoors, eastDoors };
+  return {
+    hall,
+    architecture,
+    screen,
+    slide,
+    setSlide,
+    setStop,
+    diaphragm,
+    plate,
+    plunger,
+    floor,
+    wall,
+    doors,
+    northDoors,
+    eastDoors,
+  };
+}
+
+function secondary(mat: T.Material, architecture: T.Group) {
+  // The secondary diaphragm has twelve straight edges. Construct its
+  // open polygon explicitly, leaving actual empty space for the ray
+  // toward the Sun. Keep the perforated plate behind it until it closes.
+  const sides = optics.blades;
+  const blades = new T.BufferGeometry();
+  const positions = new T.BufferAttribute(new Float32Array(2 * sides * 3), 3);
+  const inward = new T.BufferAttribute(new Float32Array(2 * sides * 3), 3);
+  const surface = new T.BufferAttribute(new Float32Array(2 * sides * 4), 4);
+  const indices = [];
+  const vertices: { dx: number; dz: number }[] = [];
+  const extent = well.radius / Math.cos(Math.PI / sides);
+  for (let i = 0; i < sides; i++) {
+    const phi = ((2 * i - 1) * Math.PI) / sides;
+    const dx = Math.cos(phi) * extent,
+      dz = Math.sin(phi) * extent;
+    vertices.push({ dx, dz });
+    const a = 2 * i,
+      b = (a + 2) % (2 * sides);
+    indices.push(a, a + 1, b + 1, a, b + 1, b);
+    positions.setXYZ(a + 1, dx, 0, dz);
+    for (const j of [a, a + 1]) {
+      inward.setXYZ(j, 0, -1, 0);
+      surface.setXYZW(j, 0.1, 0.1, 0.1, 15);
+    }
+  }
+  blades.setAttribute('position', positions);
+  blades.setAttribute('normal', inward);
+  blades.setAttribute('finish', surface);
+  blades.setIndex(indices);
+  const diaphragm = new T.Mesh(blades, mat);
+  diaphragm.position.set(well.x, well.y + 0.0001, well.z);
+  add(new T.CircleGeometry(well.radius, 256).rotateX(Math.PI / 2), well.x, well.y + 0.0002, well.z, iron, 19);
+  const plate = batch(mat);
+  architecture.add(diaphragm, plate);
+  let stop = -1;
+  function setStop(close: number, holes: number) {
+    const open = 1 - close + holes;
+    if (open !== stop) {
+      stop = open;
+      for (const [i, { dx, dz }] of vertices.entries()) positions.setXYZ(2 * i, dx * open, 0, dz * open);
+      positions.needsUpdate = true;
+    }
+    diaphragm.visible = open < 1;
+    plate.visible = holes > 0;
+    // Keep CPU sight-line queries and the rendered mesh in agreement.
+    blades.setDrawRange(0, diaphragm.visible ? indices.length : 0);
+    plate.geometry.setDrawRange(0, plate.visible ? plate.geometry.attributes.position!.count : 0);
+  }
+  setStop(0, 0);
+  return { setStop, plate, diaphragm };
 }

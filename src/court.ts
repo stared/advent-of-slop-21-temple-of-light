@@ -14,13 +14,15 @@ const dark = 0x323336,
   brass = 0xb88550;
 const { x, z, bed, height } = court;
 const lensY = bed + height;
+const limestoneColour = 0xd3cfc5;
+const plugRadius = 0.265;
 export function structure(material: T.Material) {
   const m = new Mason();
   // One continuous walkable surface. The stone plane at the foot of the
   // cone is lapped flat. Outside the inlay the paving rises to both doors.
   const sides = 256;
   const disk = new T.CircleGeometry(court.inner, sides).rotateX(-Math.PI / 2);
-  m.add(disk, x, bed, z, 0xd3cfc5, 2);
+  m.add(disk, x, bed, z, limestoneColour, 2);
   const ramp = new T.RingGeometry(court.inner, 12, sides, 96).rotateX(-Math.PI / 2);
   const pos = ramp.attributes.position!;
   for (let i = 0; i < pos.count; i++) pos.setY(i, ground(x + pos.getX(i), z + pos.getZ(i)));
@@ -56,7 +58,7 @@ export function structure(material: T.Material) {
   // Flush air supply and survey mark at the optical axis.
   ring(court.inner + 0.052, 0.024, bed - 0.014, dark);
   ring(court.inner + 0.092, 0.009, bed + 0.001, brass);
-  m.add(new T.CircleGeometry(0.265, 96).rotateX(-Math.PI / 2), x, bed + 0.001, z, 0x443425, 1);
+  m.add(new T.CircleGeometry(plugRadius, 96).rotateX(-Math.PI / 2), x, bed + 0.001, z, 0x443425, 1);
   ring(0.263, 0.012, bed, brass);
   ring(0.16, 0.011, bed, brass);
   // The slot opens between two rolled edges. Leave small solid
@@ -133,7 +135,7 @@ const optics =
   `
 uniform sampler2D exposureMap;
 uniform highp sampler2DShadow shade;
-uniform float aperturePower,returnOpening,hazePhase;
+uniform float aperturePower,returnOpening,hazePhase,alignment;
 uniform highp sampler3D hazeCloud;
 uniform vec2 offsets[16];
 uniform bool hasShadow;
@@ -166,6 +168,59 @@ vec2 density(vec3 q){
   return mix(states.rb,states.ga,hazePhase);
 }
 
+// Irradiance at the inlay. The projector exit and mist above a visitor
+// can still be bright while the stone underneath is in full shadow.
+vec3 onStone(vec2 uv,vec3 site){
+  float path=length(vec3(0.,H,0.)-site);
+  float c=H/path;
+  return .43*readout(uv,0.)*pupil(uv,0.)*c*c*c*exp(-(dry+mist*density(site).y)*path);
+}
+`;
+
+// Store the reflected field separately from the emitted one. A blocked
+// detection cannot appear in the brass or illuminate the high shell.
+function stoneReturn(uniforms: Record<string, T.IUniform>) {
+  const target = new T.WebGLRenderTarget(512, 512, {
+    depthBuffer: false,
+    type: T.HalfFloatType,
+    generateMipmaps: true,
+    minFilter: T.LinearMipmapLinearFilter,
+  });
+  const image = new T.Mesh(
+    new T.PlaneGeometry(2, 2),
+    new T.ShaderMaterial({
+      uniforms,
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: `void main(){gl_Position=vec4(position.xy,0.,1.);}`,
+      fragmentShader:
+        'uniform sampler2D grain;\n' +
+        optics +
+        finishes +
+        `
+    void main(){
+      vec2 uv=gl_FragCoord.xy/512.;
+      vec2 point=(uv-.5)*2.*R;
+      Finish surface=limestone(centre.xz+point,vec2(2.36,1.58),.42,0.);
+      vec3 albedo=vec3(${new T.Color(limestoneColour).toArray().join(',')})*surface.colour;
+      float radius=length(point);
+      float edge=smoothstep(${plugRadius}-.011,${plugRadius}+.011,radius)*(1.-smoothstep(R-.011,R+.011,radius));
+      gl_FragColor=vec4(albedo*onStone(uv,vec3(point.x,0.,point.y))*edge,1.);
+    }`,
+    }),
+  );
+  image.frustumCulled = false;
+  const camera = new T.OrthographicCamera();
+  function update(renderer: T.WebGLRenderer) {
+    renderer.setRenderTarget(target);
+    renderer.render(image, camera);
+  }
+  return { texture: target.texture, update };
+}
+
+const beam =
+  optics +
+  `
 // Clip the sightline against the finite cone. Integrate the projected
 // image at its perspective coordinate, with the same shadow as the stone.
 vec3 volume(vec3 ro,vec3 dir,float limit,inout vec3 surfaceLight){
@@ -244,7 +299,7 @@ function volumePass(uniforms: Record<string, T.IUniform>) {
     varying vec2 coord;
     void main(){coord=.5*position.xy+.5;gl_Position=vec4(position.xy,0.,1.);}`,
       fragmentShader:
-        optics +
+        beam +
         cameraRange +
         `
     varying vec2 coord;
@@ -274,9 +329,10 @@ function volumePass(uniforms: Record<string, T.IUniform>) {
 }
 
 const shader =
-  optics +
+  beam +
   finishes +
   `
+uniform sampler2D returnMap;
 centroid varying vec3 p;
 varying vec3 n;
 varying vec4 surface;
@@ -309,18 +365,20 @@ void main(){
   // Diffuse return from the projected field and the two real passages.
   vec3 light=vec3(.021,.026,.037);
   light+=vec3(.32,.44,.68)*aperture(vec3(32.,2.,-8.3),normal,5.)*1.1;
-  light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening);
-  // A Lambertian screen sends very little light along its own plane.
-  // Approximate the diffuse exchange by integrating over the image
-  // quadrants, preserving the azimuth of each pool of light.
-  light+=spill*.018;
-  if(v.y>.01){
-    for(int i=0;i<4;i++){
-      vec2 d=vec2(i%2,i/2)-.5;
-      vec3 panel=centre+vec3(d.x,0.,d.y)*R;
-      float cosine=max(0.,normalize(p-panel).y);
-      vec3 power=readout(.5+d*.5,8.5);
-      light+=.42*power*cosine*aperture(panel,normal,R*R/3.141593);
+  light+=vec3(.45,.32,.19)*aperture(vec3(24.,2.,-8.3),normal,4.)*(.12+.68*returnOpening*alignment);
+  // Sixteen Lambertian patches from the current image. Integrate
+  // both cosines and the projected solid angle of each patch.
+  if(v.y>.01&&aperturePower>0.){
+    float size=R*.5;
+    float area=size*size/3.141593;
+    for(int i=0;i<16;i++){
+      ivec2 tile=ivec2(i%4,i/4);
+      vec2 at=(vec2(tile)-1.5)*size;
+      vec3 ray=vec3(at.x,0.,at.y)-v;
+      float distance2=dot(ray,ray);
+      float angles=max(0.,dot(normal,ray))*v.y/distance2;
+      vec3 radiance=texelFetch(returnMap,tile,7).rgb;
+      light+=radiance*angles*area/(distance2+area)*clearPath(sqrt(distance2));
     }
   }
   float occ=1.-.53*exp(-3.3*length(p-eye+vec3(0.,1.62,0.)));
@@ -328,9 +386,7 @@ void main(){
   if(kind==2){
     vec2 uv=.5+v.xz/(2.*R);
     if(radius<R){
-      vec3 illuminated=readout(uv,0.);
-      float cosA=H/length(projector-p);
-      color+=albedo*illuminated*.43*pupil(uv,v.y)*cosA*cosA*cosA*exp(-(dry+mist*density(v).y)*length(projector-p));
+      color+=albedo*onStone(uv,v);
     }
   }
   if(kind==1&&v.y>.01){
@@ -341,8 +397,8 @@ void main(){
       float t=-v.y/incoming.y;
       vec2 hit=v.xz+t*incoming.xz;
       if(length(hit)<R){
-        float mip=clamp(log2(768.*t*stone.roughness*stone.roughness/(2.*R)),1.,9.);
-        color+=.19*albedo*readout(.5+hit/(2.*R),mip)*clearPath(t);
+        float mip=clamp(log2(512.*t*stone.roughness*stone.roughness/(2.*R)),1.,9.);
+        color+=.64*albedo*textureLod(returnMap,.5+hit/(2.*R),mip).rgb*clearPath(t);
       }
     }
   }
@@ -373,28 +429,44 @@ export function projectionCourt(shared: Record<string, T.IUniform>, person: T.Gr
   const projection = coincidences(person);
   const air = entrainment();
   const returnOpening = { value: 0 };
+  const uniforms = {
+    ...shared,
+    ...projection.local,
+    hazeCloud: { value: air.texture },
+    hazePhase: air.alpha,
+    returnOpening,
+  };
+  const field = stoneReturn(uniforms);
   const material = new T.ShaderMaterial({
     vertexShader,
     fragmentShader: 'uniform sampler2D grain;\n' + shader,
-    uniforms: {
-      ...shared,
-      ...projection.local,
-      hazeCloud: { value: air.texture },
-      hazePhase: air.alpha,
-      returnOpening,
-    },
+    uniforms: { ...uniforms, returnMap: { value: field.texture } },
     side: T.DoubleSide,
   });
   const group = structure(material);
+  let darkField = false;
   return {
     group,
     material,
     scatter: volumePass(material.uniforms),
-    prepare: projection.prepare,
-    advance(dt: number, x: number, z: number, gap: number) {
-      if (x > 15 && z > -36) air.update(dt);
+    prepare(renderer: T.WebGLRenderer) {
+      projection.prepare(renderer);
+      // When the projector is parked the screen field stays black.
+      // Keep that texture valid in the passages and after a context reset.
+      const dark = projection.local.aperturePower.value === 0;
+      if (!dark || !darkField) field.update(renderer);
+      darkField = dark;
+    },
+    invalidate() {
+      projection.invalidate();
+      darkField = false;
+    },
+    advance(dt: number, x: number, z: number) {
+      if ((x > 15 && z > -36) || returnOpening.value > 0) air.update(dt);
+      return projection.advance(dt, x, z);
+    },
+    setOpening(gap: number) {
       returnOpening.value = gap / 2.24;
-      projection.advance(dt, x, z);
     },
   };
 }

@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import { northGate, eastGate, blockedNorth, returnPools, thresholds, crosses } from '../src/route.ts';
+import {
+  northGate,
+  eastGate,
+  blockedNorth,
+  returnPools,
+  thresholds,
+  crosses,
+  atJetTread,
+} from '../src/route.ts';
 import {
   rainFlux,
   orbit,
@@ -227,7 +235,8 @@ test('dispersion is continuous from the walkable limestone up the east wall', ()
     close(roof.period * (incidence + dx / Math.hypot(dx, roof.y - y)), nm);
   }
   assert.equal(land(540).y, 0);
-  assert.equal(land(610).x, eastWall);
+  assert.equal(land(610).y, 0);
+  assert.equal(land(640).x, eastWall);
   const table = spectralIntegral();
   assert.ok(table.every(Number.isFinite));
   for (let i = 0; i < 3; i++) close(table[table.length - 4 + i], 1, 1e-6);
@@ -254,11 +263,7 @@ test('rays throughout the drum sweep hit the silver face and reunite after exact
         [-2, 0],
         [0, -2],
       ]) {
-        const theta = angle + da * divergence;
-        const { at, distance, incoming, outgoing } = reflectAt(
-          theta,
-          phi + (dp * divergence) / Math.sin(theta),
-        );
+        const { at, distance, incoming, outgoing } = reflectAt(angle, phi, da * divergence, dp * divergence);
         const q = at.clone().sub(centre);
         assert.ok(Math.abs(Math.asin(q.z / major)) < range);
         assert.ok(Math.abs(Math.atan2(q.x, q.y)) < spread);
@@ -335,4 +340,19 @@ test('the sound of each part of the falling sheet starts after flight and propag
     }
   }
   assert.ok(varied);
+});
+
+test('each walkable approach to the jets crosses a working tread in either direction', () => {
+  for (const [z, centres] of [
+    [-48.35, [-8.8, 8.8]],
+    [-65.7, [0]],
+  ]) {
+    for (const centre of centres)
+      for (let dx = -2; dx <= 2; dx += 0.01) {
+        const x = centre + dx;
+        const approach = z < -60 ? z : -49.5;
+        if (!blockedNorth(x, approach, 2.24, 2.24)) assert.ok(atJetTread(x, z));
+        assert.ok(!atJetTread(x, z - 2) && !atJetTread(x, z + 2));
+      }
+  }
 });

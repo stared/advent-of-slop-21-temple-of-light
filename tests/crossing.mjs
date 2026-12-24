@@ -12,13 +12,23 @@ import {
   rayAtX,
   reveal,
 } from '../src/crossing.ts';
+import { tilt } from '../src/sun.ts';
+import { centreZ } from '../src/wake.ts';
 import { sunlight } from '../src/eclipse.ts';
 import { roof, incidence } from '../src/grating.ts';
 import { angleMirrors, cloister } from '../src/return.ts';
 import { vaults } from '../src/vault.ts';
 import { blockedNorth } from '../src/route.ts';
 import { sheet } from '../src/scan.ts';
-import { bins, angularLimit, primaryBow, indexOfWater, outerAngle, deflection } from '../src/bow.ts';
+import {
+  bins,
+  angularLimit,
+  dropDensity,
+  innerAngle,
+  indexOfWater,
+  outerAngle,
+  deflection,
+} from '../src/bow.ts';
 
 const V = T.Vector3;
 const mat = new T.MeshBasicMaterial({ side: T.DoubleSide });
@@ -54,7 +64,7 @@ test('the tilted mirror sends real rays from the roof through the reveal and abo
       }
 });
 
-test('the shutter is inaccessible from the dim side and both directions clear after it rises', () => {
+test('the shutter stays closed off the tread and both directions clear after it rises', () => {
   const gate = reveal();
   assert.equal(gate(10, 12.5, -47).lift, 0);
   assert.ok(blockedNorth(fold.shutterX, axisZ(fold.shutterX), 2.24, 2.24));
@@ -84,13 +94,37 @@ test('the caustic of a drop is stationary at the spectral rim', () => {
     for (const delta of [-0.01, 0.01]) assert.ok(deflection(n, b + delta).angle < peak.angle);
     assert.ok(peak.power > 0 && peak.power < 1);
   }
-  const lookup = primaryBow();
+  const lookup = dropDensity();
   const channel = (a, i) => lookup[4 * Math.floor((a / angularLimit) * bins) + i];
   assert.ok(channel(red, 0) > channel(red, 2));
   assert.ok(channel(blue, 2) > channel(blue, 0));
 });
 
-test('the movable viewpoint can reach the bright arc from dry ground', () => {
+test('a second reflection reverses the order of the colours and bounds a dark band', () => {
+  const red = innerAngle(650),
+    blue = innerAngle(450);
+  assert.ok(red < blue);
+  assert.ok(Math.abs((red * 180) / Math.PI - 50.54) < 0.03);
+  assert.ok(Math.abs((blue * 180) / Math.PI - 52.61) < 0.03);
+  for (const nm of [410, 450, 535, 620, 690]) {
+    const n = indexOfWater(nm);
+    const b = Math.sqrt((9 - n * n) / 8);
+    const stationary = deflection(n, b, 2);
+    for (const delta of [-0.01, 0.01]) assert.ok(deflection(n, b + delta, 2).angle > stationary.angle);
+    const first = deflection(n, b, 1);
+    assert.ok(stationary.power > 0 && stationary.power < first.power);
+  }
+  const lookup = dropDensity();
+  const channel = (a, i) => lookup[4 * Math.floor((a / angularLimit) * bins) + i];
+  const secondaryRed = channel(red + 0.007, 0);
+  assert.ok(secondaryRed > channel(red + 0.007, 2));
+  assert.ok(secondaryRed < channel(outerAngle(650) - 0.007, 0));
+  assert.ok(channel(blue + 0.007, 2) > channel(blue + 0.007, 0));
+  for (let angle = 44; angle < 49; angle += 0.1)
+    for (let i = 0; i < 3; i++) assert.equal(channel((angle * Math.PI) / 180, i), 0);
+});
+
+test('both bright arcs fit on the wet sheet from the dry bank', () => {
   const eye = new V(0, 1.62, -43.1);
   const direction = fromRoof.clone().reflect(foldNormal);
   let nearest = Infinity,
@@ -105,6 +139,7 @@ test('the movable viewpoint can reach the bright arc from dry ground', () => {
       farthest = Math.max(farthest, angle);
     }
   assert.ok(nearest < outerAngle(410) && farthest > outerAngle(680));
+  assert.ok(farthest > innerAngle(410));
   assert.ok(bend.y > eye.y);
 });
 
@@ -154,29 +189,48 @@ test('the blue end of the grating is visible after one or two reflections', () =
     const hit = trace(surfaces, start, direction, 0.002, 40);
     assert.ok(hit && hit.point.distanceTo(point) < 0.002);
     const seen = trace(surfaces, point, direction.reflect(hit.face.normal), 0.002, 58);
-    assert.ok(seen && seen.object === east.floor && Math.abs(seen.point.z - roof.z) < roof.length / 2);
+    assert.ok(seen && seen.object === east.galleryFloor && Math.abs(seen.point.z - roof.z) < roof.length / 2);
     const dx = seen.point.x - roof.x;
     const wavelength = roof.period * (incidence + dx / Math.hypot(dx, roof.y));
     assert.ok(wavelength > 390 && wavelength < 490, wavelength.toString());
   }
 });
 
-test('the third plate leads the eye through the return gate', () => {
-  const eye = new V(24, 1.62, -6);
-  const incoming = new V(0, 0, -1);
-  const hit = trace([east.structure], eye, incoming, 0.001, 7);
-  assert.ok(hit);
-  const reflected = incoming.reflect(hit.face.normal);
-  assert.ok(reflected.x < -0.999);
-  assert.ok(Math.abs(hit.point.z + 11) < 1.86);
-  assert.ok(!trace([east.structure], hit.point, reflected, 0.002, hit.point.x - 15));
+test('the return mirror shows the original sunbeam through the gate throughout the approach', () => {
+  const { centre, normal } = angleMirrors[1];
+  // Reflect the target into virtual space, then test the first
+  // intersection and reflected leg against the constructed passage.
+  for (const [x, z] of [
+    [32, 4],
+    [29, 0],
+    [26, -4],
+    [25, -6],
+    [24, -6],
+    [24, -7],
+    [24, -8],
+    [24, -9],
+    [24, -10],
+  ]) {
+    const eye = new V(x, 1.62, z);
+    const target = new V(tilt * eye.y, eye.y, centreZ);
+    const virtual = target.clone().addScaledVector(normal, -2 * target.clone().sub(centre).dot(normal));
+    const incoming = virtual.sub(eye).normalize();
+    const hit = trace([east.structure], eye, incoming, 0.001, 26);
+    assert.ok(hit && Math.abs(hit.face.normal.dot(normal)) > 0.99999);
+    const reflected = incoming.reflect(hit.face.normal);
+    const gate = rayAtX(hit.point, reflected, 15.29);
+    assert.ok(Math.abs(gate.z + 11) < 1.86);
+    assert.ok(!trace([east.structure], hit.point, reflected, 0.002, target.distanceTo(hit.point)));
+    assert.ok(rayAtX(hit.point, reflected, target.x).distanceTo(target) < 0.001);
+  }
   for (const { centre } of angleMirrors) assert.ok(blockedNorth(centre.x, centre.z, 2.24, 2.24));
 });
 
 test('the return to the original tread restores the projector and leaves a way back', () => {
   const move = reveal();
   const wet = () => move(6, 11.44, axisZ(fold.west));
-  assert.equal(wet().lift, 0);
+  const first = wet();
+  assert.ok(first.start && first.lift > 5 && first.laser === 0);
   assert.equal(move(6, 19, -48).laser, 0);
   assert.ok(wet().lift > 5);
   for (let i = 0; i < 80; i++) {

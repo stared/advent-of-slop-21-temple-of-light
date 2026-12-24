@@ -1,3 +1,4 @@
+import { depthFirst } from './occlusion.ts';
 import { projectionCourt } from './court.ts';
 import { ground } from './courtPlan.ts';
 import { sheet } from './scan.ts';
@@ -6,8 +7,8 @@ import { well, segment, closedEdge } from './oculus.ts';
 import { angleMirrors } from './return.ts';
 import { visitor } from './visitor.ts';
 import { lanternShadows } from './lanterns.ts';
-import { delayTable, panelX } from './polariscope.ts';
-import { mirrorCamera, reflectPatch } from './mirror.ts';
+import { delayTable, panelX, frontExtent } from './polariscope.ts';
+import { mirrorCamera, reflectPatch, floorRows, reflectedRegion } from './mirror.ts';
 import { rainbow } from './bow.ts';
 import { foldedFootprint, foldNormal, bend, reveal, facePoint, fold, axisZ } from './crossing.ts';
 import { causticMap } from './basin.ts';
@@ -17,7 +18,7 @@ import { solarShadows } from './sun.ts';
 import { sunlight, homecoming, screenAngle, stopFraction } from './eclipse.ts';
 import { projectionShadows } from './heliograph.ts';
 import * as T from 'three';
-import { build, obstacles, contacts, sidePanels } from './hall.ts';
+import { build, obstacles, contacts, panelTread } from './hall.ts';
 import { north } from './north.ts';
 import { reflector } from './reflector.ts';
 import { daylight } from './spectrum.ts';
@@ -33,7 +34,7 @@ import {
   inReturn,
   inMirrorRoom,
 } from './route.ts';
-import { arrival, stride, walkSpeed, runSpeed } from './motion.ts';
+import { arrival, stride, walker, walkSpeed, runSpeed } from './motion.ts';
 import { acoustics } from './sound.ts';
 import { optics, fragmentShader, hallVertex, dustVertex, dustFragment } from './light.ts';
 
@@ -45,6 +46,8 @@ const copy = new T.PerspectiveCamera();
 const floorEye = new T.PerspectiveCamera();
 const target = () => new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType });
 const nested = target();
+const bounceView = target();
+const origin = new T.Vector3();
 const cornerView = target(),
   floorView = target(),
   wallView = target(),
@@ -57,11 +60,12 @@ const cornerView = target(),
 const gl = renderer.getContext() as WebGL2RenderingContext;
 const samples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
 frame.samples = samples?.includes(4) ? 4 : samples?.includes(2) ? 2 : 0;
+glassView.samples = frame.samples;
 frame.depthTexture = new T.DepthTexture(1, 1);
-floorView.texture.generateMipmaps = true;
-floorView.texture.minFilter = T.LinearMipmapLinearFilter;
-frame.texture.generateMipmaps = true;
-frame.texture.minFilter = T.LinearMipmapLinearFilter;
+for (const view of [floorView, bounceView]) {
+  view.texture.generateMipmaps = true;
+  view.texture.minFilter = T.LinearMipmapLinearFilter;
+}
 const data = new Uint8Array(512 * 512);
 // Fixed aggregate and mineral beds across visits. The motes still drift.
 let seed = 864310;
@@ -112,17 +116,16 @@ const uniforms = {
   floorBounce: { value: new T.Vector3() },
   alignment: { value: 0 },
   gate: { value: 0 },
-  bays: { value: new T.Vector2() },
+  analyzerPower: { value: 0 },
   pass: { value: 0 },
   eye: { value: camera.position },
 };
 const bath = causticMap(uniforms, optics);
 const mat = new T.ShaderMaterial({ vertexShader: hallVertex, fragmentShader, uniforms });
-const { hall, architecture, screen, setSlide, plunger, floor, wall, doors, northDoors, eastDoors } =
+const { hall, architecture, screen, setSlide, setStop, plunger, floor, wall, doors, northDoors, eastDoors } =
   build(mat);
 const { person, place } = visitor(mat);
 let legAngle = 0;
-hall.add(person);
 const lanterns = lanternShadows(person);
 uniforms.lanternDepth.value = lanterns.depth;
 const solar = solarShadows(person);
@@ -145,7 +148,12 @@ for (let i = 0; i < motes.length; i += 3) {
   motes[i + 2] = Math.random() * 5.4 - 10.2;
 }
 dustGeometry.setAttribute('position', new T.BufferAttribute(motes, 3));
-const dustUniforms = { ...uniforms, highCloud: { value: highAir.texture }, pixelHeight: { value: 0 } };
+const dustUniforms = {
+  ...uniforms,
+  highCloud: { value: highAir.texture },
+  roofDepth: { value: highAir.columns },
+  pixelHeight: { value: 0 },
+};
 const dust = new T.Points(
   dustGeometry,
   new T.ShaderMaterial({
@@ -166,10 +174,13 @@ const gate = northGate();
 const sideGate = eastGate();
 const passage = reveal();
 let transmission = 1;
-const east = daylight({ ...dustUniforms, flow: wing.flow });
+const east = daylight({ ...dustUniforms, flow: wing.flow, screenField: { value: lanterns.screenField } });
 hall.add(east.group);
-const west = reflector({ ...dustUniforms, jetFlux: wing.jetFlux }, person);
+const west = reflector({ ...dustUniforms, jetFlux: wing.jetFlux }, person, wing.jetState);
 hall.add(west.group);
+// The visitor changes materials between rooms and is never part of the masonry.
+depthFirst(hall, [wing.shader, east.mat]);
+hall.add(person);
 let eastGap = 0;
 let northGap = 0;
 
@@ -190,9 +201,10 @@ function resize() {
   cornerView.setSize(Math.ceil(w * 0.36), Math.ceil(h * 0.36));
   floorView.setSize(Math.ceil(w * 0.8), Math.ceil(h * 0.8));
   for (const map of angleMaps) map.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
+  bounceView.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
   nested.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
   foldMap.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
-  glassView.setSize(Math.ceil(w * 0.62), Math.ceil(h * 0.62));
+  glassView.setSize(Math.ceil(w * 0.85), Math.ceil(h * 0.85));
   wallView.setSize(Math.ceil(w * 0.76), Math.ceil(h * 0.76));
 }
 resize();
@@ -202,23 +214,12 @@ function render(scene: T.Object3D, cam: T.Camera, to: T.WebGLRenderTarget | null
   renderer.setRenderTarget(to);
   renderer.render(scene, cam);
 }
-function reflection(axis: 'y' | 'z', offset: number, to: T.WebGLRenderTarget) {
-  copy.copy(camera);
-  copy.position[axis] = 2 * offset - camera.position[axis];
-  const direction = camera.getWorldDirection(new T.Vector3());
-  direction[axis] *= -1;
-  copy.up.applyQuaternion(camera.quaternion);
-  copy.up[axis] *= -1;
-  copy.lookAt(direction.add(copy.position));
-  render(hall, copy, to);
-}
 const mirrorCorners = [-fold.halfLength, fold.halfLength].flatMap((v) =>
   [-fold.halfWidth, fold.halfWidth].map((u) => facePoint(u, v)),
 );
 const mirrorBounds = new T.Box3().setFromPoints(mirrorCorners);
 const lens = new T.Matrix4();
 const frustum = new T.Frustum();
-const point = new T.Vector3();
 // A line of sight can enter an adjoining chamber only through a portal.
 // Include its virtual image below the pavement and the blurred fringe at
 // grazing angles. Check the observer side of each threshold separately.
@@ -229,16 +230,55 @@ const openingAt = (x: number, z: number, radiusX: number, radiusZ: number, h: nu
   ).expandByScalar(0.35);
 const pane = new T.Vector3(panelX, 0, 0);
 const paneNormal = new T.Vector3(-1, 0, 0);
-const paneBounds = new T.Box3(new T.Vector3(panelX, 0, -5.43), new T.Vector3(panelX, 5.75, 5.43));
+const paneZ = frontExtent + 0.03;
+const paneBounds = new T.Box3(new T.Vector3(panelX, 0, -paneZ), new T.Vector3(panelX, 5.75, paneZ));
+const analyzerPane = {
+  centre: pane,
+  normal: paneNormal,
+  bounds: paneBounds,
+  corners: [0, 5.75].flatMap((y) => [-paneZ, paneZ].map((z) => new T.Vector3(panelX, y, z))),
+};
+// The wall mirror is seen directly and again below the waterline.
+// Keep the full double reflection for disturbed water, whose normals
+// can redirect a ray outside the undisturbed virtual disk.
+const wallDisk = {
+  centre: new T.Vector3(-10.56, 3.8, -18.61),
+  normal: new T.Vector3(0, 0, 1),
+  corners: [-3.32, 3.32].flatMap((dx) =>
+    [-3.32, 3.32].map((dy) => new T.Vector3(-10.56 + dx, 3.8 + dy, -18.61)),
+  ),
+};
+const wallPatch = { ...wallDisk, bounds: new T.Box3().setFromPoints(wallDisk.corners) };
+const lowerDisk = wallPatch.bounds.clone();
+lowerDisk.max.y = -wallPatch.bounds.min.y;
+lowerDisk.min.y = -wallPatch.bounds.max.y;
+lowerDisk.expandByScalar(0.7);
 const northMouth = openingAt(0, -26, 2.2, 0.15, 4);
+const tunnelMouth = openingAt(0, -64, 2.2, 0.3, 4);
+const firstGate = openingAt(0, -19.33, 2.24, 0.34, 4);
+const aisleMouths = [-8.8, 8.8].map((x) => openingAt(x, -49.5, 2.15, 0.62, 4));
 const sideMouth = openingAt(fold.west, axisZ(fold.west), 0.2, fold.aperture, fold.ceiling);
 const sideExit = openingAt(fold.east, axisZ(fold.east), 0.2, fold.aperture, fold.ceiling);
 const westMouth = openingAt(-12, -57, 0.25, 2.2, 4.2);
 const chamberEntry = openingAt(32, -8, 2.2, 0.15, 4);
+const homeGate = openingAt(15.29, exitZ, 0.36, 2.24, 4);
 const chamberExit = openingAt(24, -8, 2.2, 0.15, 4);
 const secondEye = new T.PerspectiveCamera();
 
 const folded = { normal: foldNormal, centre: bend, corners: mirrorCorners, bounds: mirrorBounds };
+// Two plates can see the first hall's floor from above. Start
+// with their virtual camera, remove its oblique clip and reflect it
+// in the floor. The two passes consume the same buffer in sequence.
+function beyondPlate(plate: T.WebGLRenderTarget, centre: T.Vector3, normal: T.Vector3) {
+  if (!reflectedRegion(copy, plate, bounceView, pool.active)) return;
+  copy.updateProjectionMatrix();
+  if (mirrorCamera(copy, secondEye, origin, up)) {
+    uniforms.pass.value = 1;
+    render(hall, secondEye, bounceView);
+    uniforms.reflectedFloor.value = bounceView.texture;
+  }
+  mirrorCamera(camera, copy, centre, normal);
+}
 function reflections(eye: T.PerspectiveCamera, foldVisible: boolean) {
   if (foldVisible && reflectPatch(eye, copy, foldMap, folded)) {
     uniforms.pass.value = 4;
@@ -268,15 +308,24 @@ function reflections(eye: T.PerspectiveCamera, foldVisible: boolean) {
       }
       mirrorCamera(eye, copy, patch.centre, patch.normal);
     }
+    // A view through the south mirror can contain the first hall's
+    // polished floor. Its reflected image must use the virtual eye
+    // behind this plate. Sampling the direct floor would show the
+    // gallery behind the visitor superimposed on the first hall.
+    const directFloor = uniforms.reflectedFloor.value;
+    if (index === 1 && eye === camera && architecture.visible && eastGap > 0) {
+      beyondPlate(angleMaps[index]!, patch.centre, patch.normal);
+    }
     const { normal, centre } = patch;
     uniforms.bendPlane.value.set(normal.x, 0, normal.z, -normal.dot(centre));
     uniforms.pass.value = index === 2 ? 7 : 6;
     east.floor.visible = wing.floor.visible = true;
     const was = floor.visible;
-    if (architecture.visible) floor.visible = true;
+    if (architecture.visible && eye === camera) floor.visible = true;
     const wet = wing.group.visible;
     if (index === 0 && pos.z < -57) wing.group.visible = true;
     render(hall, copy, angleMaps[index]!);
+    uniforms.reflectedFloor.value = directFloor;
     wing.group.visible = wet;
     east.floor.visible = wing.floor.visible = false;
     floor.visible = was;
@@ -305,14 +354,26 @@ function draw(dt: number) {
   if (observatory.group.visible) observatory.prepare(renderer);
   const exitVisible = !insideCourt || frustum.intersectsBox(chamberExit);
   const passageVisible = exitVisible || frustum.intersectsBox(chamberEntry);
-  const atGlass = pos.x < panelX && pos.z > -19 && pos.z < 19 && frustum.intersectsBox(paneBounds);
+  const fromArm = outside && !insideCourt && pos.z > -15.85 && pos.x < 27;
+  const atGlass =
+    pos.z > -19 && pos.z < 19 && (!outside || (fromArm && eastGap > 0)) && frustum.intersectsBox(paneBounds);
+  paneNormal.x = pos.x < panelX ? -1 : 1;
+  // A sightline between the rain and the jets has to cross one of
+  // two short aisles. Include virtual portals below the floor as well.
+  const aisleVisible = pos.z > -50.32 || aisleMouths.some((box) => frustum.intersectsBox(box));
   const entranceVisible =
     pos.z > -64 &&
     !atMirror &&
-    (!outside || (pos.z > -16 && exitVisible)) &&
-    (pos.z > -26.4 || frustum.intersectsBox(northMouth));
+    (!outside || ((fromArm || insideCourt) && exitVisible)) &&
+    (pos.z > -26.4 || (aisleVisible && frustum.intersectsBox(northMouth)));
+  // The eastern jamb can already be seen from the projector tread
+  // and at a grazing angle through both doors of the north passage.
+  const sightToRain =
+    pos.z < -18.5 ||
+    (!outside && northGap > 0 && frustum.intersectsBox(firstGate) && frustum.intersectsBox(northMouth));
   const atPassage =
-    pos.z < -25 &&
+    aisleVisible &&
+    sightToRain &&
     pos.z > -64 &&
     !atMirror &&
     (pos.x < fold.west - 0.3
@@ -321,7 +382,11 @@ function draw(dt: number) {
         ? frustum.intersectsBox(sideExit)
         : true);
   const through = atPassage && uniforms.lift.value > 0;
-  const northVisible = northGap > 0 && (!outside || pos.z < -72 || through);
+  const northVisible =
+    northGap > 0 &&
+    (!outside || pos.z < -72 || through) &&
+    (pos.z < -18.5 || atGlass || frustum.intersectsBox(firstGate));
+  const atTunnel = !atMirror && pos.z < -48 && (pos.z < -63.55 || frustum.intersectsBox(tunnelMouth));
   west.group.visible = false;
   east.group.visible = false;
   eastDoors.forEach((d) => (d.visible = false));
@@ -331,28 +396,17 @@ function draw(dt: number) {
   dust.visible = architecture.visible = floor.visible = wall.visible = false;
   person.visible = true;
   if (!pose.equals(shadowPose) || poseLeg !== legAngle) {
+    const reset = !Number.isFinite(shadowPose.x);
+    // Outside either shaft the visitor cannot occlude sunlight. The
+    // margins include the atlas footprint and the solar disc at the roof.
     if (outside && Math.abs(pos.z - roof.z) < 8.6) {
       if (pos.x > roof.x) solar.update(renderer, east.angles, 1 / (roof.y - 0.9));
       else solar.update(renderer, sunlight);
-    }
-    // Outside either shaft the visitor cannot occlude sunlight. The
-    // margins include the atlas footprint and the solar disc at the roof.
-    if (
-      !Number.isFinite(shadowPose.x) ||
-      Math.abs(pos.z - 21.32) < 1.1 ||
-      (Math.abs(pos.z + 7.5) < 3.9 && !outside)
-    ) {
+    } else if (reset || Math.abs(pos.z - 21.32) < 1.1 || (Math.abs(pos.z + 7.5) < 3.9 && !outside)) {
       solar.update(renderer, sunlight);
     }
-    if (
-      !Number.isFinite(shadowPose.x) ||
-      uniforms.bays.value.x > 0.0001 ||
-      (pos.x < -6.4 && Math.abs(pos.z) < 5.5)
-    ) {
-      lanterns.update(renderer);
-    }
-    if (!Number.isFinite(shadowPose.x) || (Math.abs(pos.z + 7.5) < 2 && Math.abs(pos.x) < 3.2))
-      heliograph.update(renderer);
+    lanterns.update(renderer, pos.x, pos.z, reset);
+    if (reset || (Math.abs(pos.z + 7.5) < 2 && Math.abs(pos.x) < 3.2)) heliograph.update(renderer);
     shadowPose.copy(pose);
     poseLeg = legAngle;
   }
@@ -368,10 +422,20 @@ function draw(dt: number) {
   doors.forEach((d) => (d.visible = entranceVisible));
   northDoors.forEach((d) => (d.visible = entranceVisible));
   eastDoors.forEach((d) => (d.visible = entranceVisible));
-  east.group.visible =
-    passageVisible &&
-    (outside || atPassage || (eastGap > 0 && entranceVisible) || (!atMirror && pos.z < -48));
-  const foldVisible = outside || through;
+  const atHome =
+    eastGap > 0 &&
+    entranceVisible &&
+    (atGlass ||
+      pool.active ||
+      frustum.intersectsBox(homeGate) ||
+      frustum.intersectsBox(lowerDisk) ||
+      frustum.intersectsBox(wallPatch.bounds));
+  east.group.visible = passageVisible && (outside || atPassage || atHome || atTunnel);
+  const galleryVisible =
+    (outside && !fromArm && (!insideCourt || frustum.intersectsBox(chamberEntry))) || atTunnel || atPassage;
+  east.showGallery(galleryVisible);
+  const foldVisible = galleryVisible && (outside || through);
+  if (galleryVisible && east.group.visible) east.collect(renderer);
   east.floor.visible = false;
   west.group.visible =
     atMirror || (northVisible && pos.z < -24 && pos.z > -74 && frustum.intersectsBox(westMouth));
@@ -389,7 +453,9 @@ function draw(dt: number) {
               ? wing.shader
               : mat),
   );
-  if (entranceVisible && pos.z > -18.61) {
+  const facingWall = entranceVisible && pos.z > -18.61;
+  const directDisk = facingWall && frustum.intersectsBox(wallPatch.bounds);
+  if (facingWall && (directDisk || pool.active || frustum.intersectsBox(lowerDisk))) {
     // Reflection in two perpendicular planes is a half turn about their intersection.
     // Both mirror orders can share this view.
     uniforms.pass.value = 3;
@@ -398,36 +464,42 @@ function draw(dt: number) {
     copy.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), Math.PI));
     render(hall, copy, cornerView);
     uniforms.reflectedFloor.value = uniforms.reflectedWall.value = cornerView.texture;
-    floor.visible = true;
-    uniforms.pass.value = 2;
-    reflection('z', -18.61, wallView);
+    if (directDisk && reflectPatch(camera, copy, wallView, wallPatch)) {
+      floor.visible = true;
+      uniforms.pass.value = 2;
+      render(hall, copy, wallView);
+    }
   }
   if (northVisible) wing.prepare(renderer, pos.z, transmission);
   wing.floor.visible = false;
   wall.visible = entranceVisible;
   floor.visible = false;
-  if (east.group.visible) {
-    floorEye.copy(camera);
-    floorEye.position.y *= -1;
-    floorEye.up.applyQuaternion(camera.quaternion);
-    floorEye.up.y *= -1;
-    const sight = camera.getWorldDirection(point);
-    sight.y *= -1;
-    floorEye.lookAt(sight.add(floorEye.position));
-    floorEye.updateMatrixWorld();
-    reflections(floorEye, foldVisible);
+  const rows = passageVisible ? floorRows(camera, floorView.height) : 0;
+  if (rows > 0) {
+    floorView.scissor.set(0, 0, floorView.width, rows);
+    floorView.scissorTest = rows < floorView.height;
+    if (mirrorCamera(camera, floorEye, origin, up)) {
+      if (east.group.visible) {
+        // Each mirror in the floor starts its own oblique frustum.
+        floorEye.updateProjectionMatrix();
+        reflections(floorEye, foldVisible);
+        mirrorCamera(camera, floorEye, origin, up);
+      }
+      uniforms.pass.value = 1;
+      render(hall, floorEye, floorView);
+    }
   }
-  uniforms.pass.value = 1;
-  if (passageVisible) reflection('y', 0, floorView);
   uniforms.reflectedFloor.value = floorView.texture;
   uniforms.reflectedWall.value = wallView.texture;
   if (east.group.visible) reflections(camera, foldVisible);
   uniforms.reflectedGlass.value = null;
-  if (atGlass && entranceVisible && mirrorCamera(camera, copy, pane, paneNormal)) {
+  if (atGlass && entranceVisible && reflectPatch(camera, copy, glassView, analyzerPane)) {
+    wall.visible = false;
+    beyondPlate(glassView, pane, paneNormal);
     uniforms.pass.value = 5;
     floor.visible = true;
-    wall.visible = false;
     render(hall, copy, glassView);
+    uniforms.reflectedFloor.value = floorView.texture;
     uniforms.reflectedGlass.value = glassView.texture;
     wall.visible = entranceVisible;
   }
@@ -462,7 +534,7 @@ person.position.z = camera.position.z;
 const advance = arrival();
 const returnedToHall = returnJourney();
 let doorGap = 0;
-const panelTimer = [0, 0];
+let panelTimer = 0;
 function arrive(dt: number) {
   const travel = gate(dt, pos.x, pos.z);
   northGap = travel.gap;
@@ -478,7 +550,8 @@ function arrive(dt: number) {
     sound?.waterGate(true, cross.open);
     if (!cross.open) wing.restartScan();
   }
-  const side = sideGate(dt, pos.x, pos.z);
+  const release = observatory.advance(dt, pos.x, pos.z);
+  const side = sideGate(dt, pos.x, pos.z, release);
   eastGap = side.gap;
   eastDoors[0]!.position.z = exitZ - eastGap;
   eastDoors[1]!.position.z = exitZ + eastGap;
@@ -486,7 +559,7 @@ function arrive(dt: number) {
   if (side.settle) sound?.east(true);
   west.advance(dt, pos.x, pos.z);
   wing.advance(dt, northGap);
-  observatory.advance(dt, pos.x, pos.z, eastGap);
+  observatory.setOpening(eastGap);
   if (travel.release) sound?.north(false);
   if (travel.settle) sound?.north(true);
   const pressed =
@@ -513,6 +586,7 @@ function arrive(dt: number) {
   screen.rotation.z = screenAngle(cycle.turn);
   uniforms.eclipse.value.set(cycle.close, cycle.turn, cycle.holes, cycle.lens);
   setSlide(state.edge);
+  setStop(cycle.close, cycle.holes);
   uniforms.edgeZ.value = state.edge;
   // The secondary stop is interlocked with the parked slide. They
   // can never both clip the same opening, so their fractions factor.
@@ -528,28 +602,55 @@ function arrive(dt: number) {
     Math.max(0, flux - uniforms.alignment.value * (well.mirror / well.radius) ** 2),
   );
   if (state.entered) {
-    const bays = uniforms.bays.value;
-    sidePanels.forEach(({ x, z, halfWidth, halfDepth }, i) => {
-      const pressed = Math.abs(pos.x - x) <= halfWidth && Math.abs(pos.z - z) <= halfDepth;
-      if (pressed && panelTimer[i] === 0 && bays.getComponent(i) < 0.1) sound?.relay(pos.x, pos.z);
-      panelTimer[i] = pressed ? 2.45 : Math.max(0, panelTimer[i]! - dt);
-      const active = panelTimer[i]! > 0;
-      bays.setComponent(i, T.MathUtils.damp(bays.getComponent(i), active ? 1 : 0, active ? 2.1 : 1.04, dt));
-    });
+    const power = uniforms.analyzerPower;
+    const { x, z, halfWidth, halfDepth } = panelTread;
+    const pressed = Math.abs(pos.x - x) <= halfWidth && Math.abs(pos.z - z) <= halfDepth;
+    if (pressed && panelTimer === 0 && power.value < 0.1) sound?.relay(pos.x, pos.z);
+    // The timed relay lets a visitor walk around the glass and return to the still pool.
+    panelTimer = pressed ? 24 : Math.max(0, panelTimer - dt);
+    power.value = T.MathUtils.damp(power.value, panelTimer > 0 ? 1 : 0, panelTimer > 0 ? 2.1 : 1.04, dt);
   }
 }
-window.onkeydown = (e) => keys.add(e.code);
-window.onkeyup = (e) => keys.delete(e.code);
-window.onblur = () => {
+const touches = new Map<number, { x: number; y: number; move: boolean }>();
+const stick = new T.Vector2();
+// Some embedded views accept the click but never grant pointer lock.
+// Until it arrives we can still turn on pointer motion, and continue
+// a turn at the edge of the screen without holding a mouse button.
+let freeMouse: T.Vector2 | undefined;
+const edgeTurn = new T.Vector2();
+function releaseMouse() {
+  freeMouse = undefined;
+  edgeTurn.set(0, 0);
+  document.body.classList.toggle('aim', document.pointerLockElement === canvas);
+}
+function cancelInput() {
   keys.clear();
   touches.clear();
   stick.set(0, 0);
+  releaseMouse();
+}
+window.onkeydown = (e) => {
+  if (e.code === 'Escape') {
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    cancelInput();
+  } else keys.add(e.code);
 };
-const touches = new Map<number, { x: number; y: number; move: boolean }>();
-const stick = new T.Vector2();
+window.onkeyup = (e) => keys.delete(e.code);
+window.onblur = cancelInput;
 canvas.onpointerdown = (e) => {
   if (e.pointerType === 'mouse') {
-    if (e.button === 0 && !document.pointerLockElement) canvas.requestPointerLock?.()?.catch(() => {});
+    if (e.button !== 0 || document.pointerLockElement) return;
+    if (freeMouse) {
+      cancelInput();
+      return;
+    }
+    freeMouse = new T.Vector2(e.clientX, e.clientY);
+    document.body.classList.add('aim');
+    try {
+      canvas.requestPointerLock?.()?.catch(() => {});
+    } catch {
+      // Keep using the bounded cursor when capture is unavailable.
+    }
     return;
   }
   canvas.setPointerCapture(e.pointerId);
@@ -559,14 +660,27 @@ canvas.onpointerdown = (e) => {
     move: e.pointerType !== 'mouse' && e.clientX < innerWidth * 0.42,
   });
 };
+const edgeSpeed = (x: number, span: number) =>
+  T.MathUtils.smoothstep(x, span - 40, span) - T.MathUtils.smoothstep(span - x, span - 40, span);
 document.onmousemove = (e) => {
-  if (document.pointerLockElement !== canvas) return;
-  yaw -= e.movementX * 0.002;
-  pitch = T.MathUtils.clamp(pitch - e.movementY * 0.002, -1.52, 1.52);
+  let dx = e.movementX,
+    dy = e.movementY;
+  if (document.pointerLockElement !== canvas) {
+    if (!freeMouse) return;
+    dx = e.clientX - freeMouse.x;
+    dy = e.clientY - freeMouse.y;
+    freeMouse.set(e.clientX, e.clientY);
+    edgeTurn.set(edgeSpeed(e.clientX, innerWidth), edgeSpeed(e.clientY, innerHeight));
+  }
+  yaw -= dx * 0.002;
+  pitch = T.MathUtils.clamp(pitch - dy * 0.002, -1.52, 1.52);
+};
+canvas.onmouseleave = () => {
+  if (freeMouse) cancelInput();
 };
 document.onpointerlockchange = () => {
   if (!document.pointerLockElement) keys.clear();
-  document.body.classList.toggle('aim', document.pointerLockElement === canvas);
+  releaseMouse();
 };
 canvas.onpointermove = (e) => {
   const t = touches.get(e.pointerId);
@@ -593,10 +707,18 @@ const targetVelocity = new T.Vector3();
 const step = new T.Vector3();
 const up = new T.Vector3(0, 1, 0);
 const pos = camera.position;
+const walkRoom = walker(
+  (x, z, contact) =>
+    blockedNorth(x, z, northGap, eastGap, uniforms.lift.value, contact) ||
+    z > 38.38 ||
+    (z > 17.9 && Math.abs(x) > 1.57) ||
+    (Math.abs(z - 19.55) < 0.63 && Math.abs(x) + 0.32 > doorGap) ||
+    obstacles.some(([cx, cz, w, d]) => Math.abs(x - cx) < w + 0.32 && Math.abs(z - cz) < d + 0.32),
+);
 function move(dt: number) {
   const key = (name: string) => +keys.has(name);
-  yaw += dt * 1.48 * (key('ArrowLeft') - key('ArrowRight'));
-  pitch = T.MathUtils.clamp(pitch + dt * (key('KeyE') - key('KeyQ')), -1.52, 1.52);
+  yaw += dt * 1.48 * (key('ArrowLeft') - key('ArrowRight') - edgeTurn.x);
+  pitch = T.MathUtils.clamp(pitch + dt * (key('KeyE') - key('KeyQ') - edgeTurn.y), -1.52, 1.52);
   targetVelocity.set(
     key('KeyD') - key('KeyA') + stick.x,
     0,
@@ -609,20 +731,7 @@ function move(dt: number) {
   stride(velocity, targetVelocity, dt, step);
   const x0 = pos.x,
     z0 = pos.z;
-  for (const axis of ['x', 'z'] as const) {
-    const was = pos[axis];
-    pos[axis] += step[axis];
-    if (
-      blockedNorth(pos.x, pos.z, northGap, eastGap, uniforms.lift.value) ||
-      pos.z > 38.38 ||
-      (pos.z > 17.9 && Math.abs(pos.x) > 1.57) ||
-      (Math.abs(pos.z - 19.55) < 0.63 && Math.abs(pos.x) + 0.32 > doorGap) ||
-      obstacles.some(([x, z, w, d]) => Math.abs(pos.x - x) < w + 0.32 && Math.abs(pos.z - z) < d + 0.32)
-    ) {
-      pos[axis] = was;
-      velocity[axis] = 0;
-    }
-  }
+  walkRoom(pos, velocity, step);
   const distance = Math.hypot(pos.x - x0, pos.z - z0);
   // Let the reflected body stride while the gaze remains level.
   const speed = velocity.length();
@@ -635,14 +744,42 @@ function move(dt: number) {
   person.rotation.y = yaw;
   legAngle = place(pitch, yaw, velocity, walk, strideLength);
 }
-// Warm the gallery shaders while the visitor is in the passage, so the
-// turn into a new room does not have to wait for its programs to link.
-// Do this before the first frame so it cannot interrupt a walk.
-person.visible = true;
-solar.update(renderer, sunlight);
-heliograph.update(renderer);
-person.visible = false;
-wing.prime(renderer, frame.samples);
+// A material compile alone leaves some drivers waiting for a real
+// draw with the correct MSAA and depth attachments. Prepare both the
+// primary and reflected pipelines before walking. Include the offscreen
+// collector pass first needed when the far jamb comes into view.
+function prime() {
+  const before = renderer.getRenderTarget();
+  person.visible = true;
+  solar.update(renderer, sunlight);
+  heliograph.update(renderer);
+  lanterns.update(renderer, pos.x, pos.z, true);
+  person.visible = false;
+  wing.prime(renderer);
+  east.prepare(pos.x, 0);
+  east.collect(renderer);
+  west.prepare();
+  observatory.prepare(renderer);
+  const view = new T.PerspectiveCamera(71, 1, 0.12, 100);
+  const views: [T.Object3D, number, number][] = [
+    [wing.group, 0, -15],
+    [east.group, 32, -30],
+    [west.group, -28, -48],
+    [observatory.group, 32, 12],
+  ];
+  for (const count of frame.samples ? [0, frame.samples] : [0]) {
+    const target = new T.WebGLRenderTarget(8, 8, { type: T.HalfFloatType, samples: count });
+    if (count === frame.samples) target.depthTexture = new T.DepthTexture(8, 8);
+    renderer.setRenderTarget(target);
+    for (const [room, x, z] of views) {
+      view.position.set(x, 1.62, z);
+      renderer.render(room, view);
+    }
+    renderer.setRenderTarget(before);
+    target.dispose();
+  }
+}
+prime();
 void renderer.compileAsync(hall, camera);
 const ready = prepareSound();
 function listen() {
@@ -652,11 +789,29 @@ function listen() {
 window.addEventListener('pointerdown', listen, { once: true });
 window.addEventListener('keydown', listen, { once: true });
 let previous: number | undefined;
-document.addEventListener('visibilitychange', () => {
+// A restored WebGL context has fresh texture storage. Invalidate the
+// cached pose and exposure even if the visitor didn't move while hidden.
+let displayLost = false;
+function playback() {
   previous = undefined;
-  sound?.playback(!document.hidden);
+  const running = !document.hidden && !displayLost;
+  if (!running) cancelInput();
+  sound?.playback(running);
+}
+canvas.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault();
+  displayLost = true;
+  playback();
 });
+canvas.addEventListener('webglcontextrestored', () => {
+  displayLost = false;
+  shadowPose.x = Infinity;
+  observatory.invalidate();
+  playback();
+});
+document.addEventListener('visibilitychange', playback);
 renderer.setAnimationLoop((time) => {
+  if (displayLost || document.hidden) return;
   const dt = previous === undefined ? 0 : Math.min(0.1, (time - previous) * 0.001);
   previous = time;
   uniforms.seconds.value += dt;
@@ -668,7 +823,7 @@ renderer.setAnimationLoop((time) => {
     move(dt / steps);
     arrive(dt / steps);
   }
-  sound?.water(wing.flow.value, wing.pipes.value, uniforms.lift.value);
+  sound?.water(wing.flow.value, wing.pipes.value, uniforms.lift.value, northGap);
   sound?.listen();
   draw(dt);
 });

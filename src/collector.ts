@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { impactField, trayDepth, cell } from './impact.ts';
 import { waterOptics } from './basin.ts';
+import { pickup } from './relay.ts';
 import { arches, span } from './jet.ts';
 import { channel } from './route.ts';
 import { extinction } from './transport.ts';
@@ -64,7 +65,7 @@ void main(){
   float clear=smoothstep(.22,.26,y);
   float projected=max(0.,-dot(incident,up));
   float f=waterReflectance(-dot(incident,normal));
-  flux=sodium*jetState[i].w*.076*projected*clear*clearPath(r)/(r*r);
+  flux=sodium*jetState[i].w*${0.076 * (1 - pickup)}*projected*clear*clearPath(r)/(r*r);
   vec2 hit;
   if(wall==1){
     vec3 outRay=reflect(incident,normal);

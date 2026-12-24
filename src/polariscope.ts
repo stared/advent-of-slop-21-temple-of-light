@@ -1,11 +1,13 @@
+import { moon } from './eclipse.ts';
+import { frontBathX, frontWidth, bathX, bathZ, poolLength, poolWidth } from './wake.ts';
 import { DataTexture, RGBAFormat, FloatType } from 'three';
 import { high, low, spectralIntegral } from './grating.ts';
 
 // Integrate the same daylight and colour matching functions as the roof
 // grating. The common kernel is sin²(pi * optical path difference / lambda).
 // A stress retarder uses it directly. The clear film uses its harmonics.
-export const spacing = 3;
-export const intervals = 2048;
+export const spacing = 2;
+export const intervals = 3072;
 export function retardance() {
   const data = new Float32Array(4 * (intervals + 1));
   const daylight = spectralIntegral();
@@ -40,8 +42,14 @@ export function delayTable() {
 // 45 degrees takes a bright central band through its extinction position.
 export const loadStep = Math.PI / 4;
 export const panelX = 11.55;
+// Overhang the diffuser so the return walk still sees both sheets.
+// At the aisle entrances the unfiltered side view remains accessible.
+export const frontExtent = 5.84;
+export const backExtent = 5.4;
 export const sheetSpacing = 1.46;
-// Quarter-wave layer for green light, on the outside of the cover glass.
+// Half-wave layer for green light, on the outside of the cover glass.
+export const foilDelay = 275;
+export const foilDisc = { y: 2.57, z: 3.7, radius: 1.24 };
 export const film = { index: 1.38, glass: 1.52, thickness: 100 };
 export const glass = `
 uniform highp sampler2D delay;
@@ -89,6 +97,74 @@ mat2 rotateBasis(float a){
 vec2 projected(vec2 a,vec2 lateral,float cosine){
   return normalize(a-lateral*dot(a,lateral)/(1.+cosine));
 }
+// The outside bays carry half-wave foils after the exit polarizer.
+// They change the polarization, leaving the direct intensity unchanged.
+// In the pond image the water itself selects the s and p components.
+// Work in the same transverse basis on both sides of the glass.
+const vec2 analyzerAxis=vec2(.70710678);
+float foilAxis(vec3 hit){
+  if(hit.z< -1.8)return 1.178097245;
+  if(hit.z<1.8)return .785398163;
+  // Laminate the southern foil in two orientations. The same lunar
+  // silhouette used by the roof is cut in the film. There is no
+  // absorptive ink. Unanalyzed transmission is unchanged everywhere.
+  vec2 q=vec2(hit.y-${foilDisc.y},hit.z-${foilDisc.z})/${foilDisc.radius};
+  float edge=max(length(q)-1.,${moon.radius}-length(q-vec2(${moon.u},${moon.v})));
+  return mix(.392699082,1.178097245,smoothstep(-.009,.009,edge));
+}
+// Weakly birefringent uniaxial film, optic axis in the surface.
+// The phase lag per unit path falls as sin²(angle to the optic axis).
+float filmPath(vec2 u,float c,vec2 axis){
+  float along=dot(u,axis);
+  return ${foilDelay}.*(1.-along*along)/c;
+}
+vec2 reflectedSplit(vec3 d,vec3 hit,out float lag){
+  vec2 u=d.zy/1.5;
+  float c=sqrt(1.-dot(u,u));
+  vec2 a=projected(analyzerAxis,u,c);
+  vec3 s=normalize(vec3(-d.z,0.,d.x));
+  vec2 transverse=s.zy-d.zy*s.x/(1.+d.x);
+  float parallel=dot(a,transverse);
+  float angle=foilAxis(hit);
+  vec2 axis=vec2(cos(angle),sin(angle));
+  lag=filmPath(u,c,axis);
+  vec2 optic=projected(axis,u,c);
+  float turned=2.*dot(a,optic)*dot(transverse,optic)-parallel;
+  return vec2(parallel*parallel,turned*turned);
+}
+// Integral of sin²(A) sin²(B) under the daylight spectrum. Multiplying
+// the two already-converted RGB colours would lose spectral correlations.
+vec3 crossedDelay(float a,float b,vec3 fa,vec3 fb){
+  return .5*(fa+fb)-.25*(fringe(a+b)+fringe(abs(a-b)));
+}
+bool inPond(vec3 q){
+  float x=q.z>0.?${frontBathX}:${bathX};
+  return abs(abs(q.x)-x)<(q.z>0.?${frontWidth / 2}:${poolWidth / 2}) && abs(abs(q.z)-${-1 * bathZ})<${poolLength / 2};
+}
+vec3 analyzedReflection(vec3 d,vec3 hit,vec3 intensity,vec2 terms,float path,float eta){
+  float lag;
+  vec2 split=reflectedSplit(d,hit,lag);
+  vec3 s=intensity*split.x;
+  vec3 plate=fringe(lag);
+  vec3 crossTerm=crossedDelay(path,lag,fringe(path),plate);
+  s+=(split.y-split.x)*(terms.x*plate+terms.y*crossTerm);
+  vec2 f=fresnelComponents(abs(d.y),eta);
+  // The receiving surface applies the unpolarized coefficient.
+  return (intensity*f.y+s*(f.x-f.y))/max(.00001,.5*(f.x+f.y));
+}
+// Effective index of the polished stone, from its normal F0 of .037.
+// Keep the rough stone lobe, correcting only its polarization ratio.
+const float etaStone=1./1.477;
+vec3 outwardReflection(vec3 at,vec3 v,float eta){
+  if(v.x<=0.||at.x>=analyzer)return vec3(1.);
+  vec3 front=at+v*((analyzer-at.x)/v.x);
+  if(abs(front.z)>=${frontExtent}||abs(front.y-2.9)>=2.82)return vec3(1.);
+  float lag;
+  vec2 split=reflectedSplit(v,front,lag);
+  vec3 s=mix(vec3(split.x),vec3(split.y),fringe(lag));
+  vec2 r=fresnelComponents(abs(v.y),eta);
+  return mix(vec3(r.y),vec3(r.x),s)/(.5*(r.x+r.y));
+}
 vec3 transmission(vec3 from,vec3 to,out vec3 front){
   front=vec3(0.);
   if(max(from.x,to.x)<analyzer||min(from.x,to.x)>analyzer+sheetSpacing||abs(to.x-from.x)<.001)return vec3(1.);
@@ -98,7 +174,7 @@ vec3 transmission(vec3 from,vec3 to,out vec3 front){
     float plane=analyzer+float(j)*sheetSpacing;
     if((plane-to.x)*(plane-from.x)>=0.)continue;
     vec3 hit=from+(plane-from.x)*ray;
-    if(abs(hit.z)<5.4&&abs(hit.y-2.9)<2.82){
+    if(abs(hit.z)<(j==0?${frontExtent}:${backExtent})&&abs(hit.y-2.9)<2.82){
       if(j==0)front=hit;
       count++;
     }
@@ -118,10 +194,14 @@ vec3 transmission(vec3 from,vec3 to,out vec3 front){
   vec2 stress=loadAt(q-vec2(0.,1.))+loadAt(q+vec2(0.,1.));
   float delta=length(stress);
   float phaseAxis=.5*atan(stress.y,stress.x)-angle;
+  if(panel>.5)phaseAxis=0.;
   vec2 axis=projected(vec2(cos(phaseAxis),sin(phaseAxis)),lateral,cosine);
   float turned=2.*dot(a,axis)*dot(b,axis)-parallel;
-  float retardation=(414.+panel*116.)*delta/cosine;
-  vec3 intensity=mix(vec3(parallel*parallel),vec3(turned*turned),fringe(retardation));
+  float retardation=panel>.5?filmPath(lateral,cosine,vec2(1.,0.)):(414.+panel*116.)*delta/cosine;
+  vec2 terms=vec2(parallel*parallel,turned*turned-parallel*parallel);
+  vec3 intensity=terms.x+terms.y*fringe(retardation);
+  if(pass==1&&abs(from.y)<.001&&front.x>0.&&from.x<analyzer&&length(from.xz-focus)>1.2)
+    intensity=analyzedReflection(normalize(ray),front,intensity,terms,retardation,inPond(from)?etaWater:etaStone);
   return .00045+.35*max(intensity,vec3(0.));
 }
 `;

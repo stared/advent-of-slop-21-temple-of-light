@@ -1,3 +1,5 @@
+import { bathX, frontBathX, frontWidth, poolWidth, poolLength } from './wake.ts';
+import { roofPaths } from './roofPaths.ts';
 import * as T from 'three';
 import { tilt } from './sun.ts';
 import { well } from './oculus.ts';
@@ -86,12 +88,12 @@ export function mirrorHeat(x: number, y: number, z: number) {
 // Two independent volumes. The spectrum vault has a broader span,
 // a higher roof and its pools are offset from the architectural centre.
 export function circulation(vault = false) {
-  const w = vault ? 48 : 60,
+  const w = vault ? 54 : 60,
     h = 30,
     d = 76,
     plane = w * h,
     n = plane * d;
-  const dx = vault ? 0.75 : 0.5,
+  const dx = vault ? 40 / w : 0.5,
     dy = (vault ? 22 : 15) / h,
     dz = vault ? 0.75 : 0.5;
   const height = h * dy;
@@ -108,13 +110,14 @@ export function circulation(vault = false) {
   );
   // Prescribed overturning cells entrain the cold roof return.
   for (let i = 0; i < n; i++) {
-    const x = ((i % w) + 0.5 - w / 2) * dx + (vault ? 2 : 0);
+    const x = ((i % w) + 0.5 - w / 2) * dx + (vault ? 4 : 0);
     const y = ((Math.floor(i / w) % h) + 0.5) * dy;
     const z = (Math.floor(i / plane) + 0.5 - d / 2) * dz;
-    const center = vault ? 6.6 : z < 0 ? 2.96 : 4.75;
+    const center = vault ? 6.6 : z < 0 ? bathX : frontBathX;
     const pool = vault
       ? Math.abs(Math.abs(x) - center) < 4.28 && Math.abs(Math.abs(z) - 18) < 7.49
-      : Math.abs(Math.abs(x) - center) < 1.08 && Math.abs(Math.abs(z) - 8.5) < 6.04;
+      : Math.abs(Math.abs(x) - center) < (z < 0 ? poolWidth : frontWidth) / 2 &&
+        Math.abs(Math.abs(z) - 8.5) < poolLength / 2;
     if (pool && y < dy) source[i] = 1;
     const degrees = vault || source[i] ? 0 : mirrorHeat(x, y, z);
     heat[i] = Math.min(32, Math.round(8 * degrees)) * 1025;
@@ -126,7 +129,7 @@ export function circulation(vault = false) {
     current[i] = 0.24 * Math.exp(-y / 10) * (1 + 0.4 * Math.cos(phase));
   }
   const texture = new T.Data3DTexture(mist, w, h, d);
-  const columns = vault ? undefined : lightColumns(mist, w, h, d);
+  const columns = (vault ? roofPaths : lightColumns)(mist, w, h, d);
   texture.format = T.RGFormat;
   texture.magFilter = texture.minFilter = T.LinearFilter;
   texture.unpackAlignment = 1;
@@ -183,13 +186,13 @@ export function circulation(vault = false) {
     }
     texture.needsUpdate = true;
     // Both samples needed for the first interpolation must be ready.
-    if (tick >= warmup - 1) columns?.update();
+    if (tick >= warmup - 1) columns.update();
   }
   for (let i = 0; i < warmup; i++) advance();
   let elapsed = 0;
   return {
     texture,
-    columns: columns?.texture,
+    columns: columns.texture,
     update(dt: number) {
       elapsed += dt;
       while (elapsed >= 0.2) {

@@ -4,7 +4,7 @@ import { sunlight } from './eclipse.ts';
 // A transmission grating on a horizontal roof. Lines run north-south.
 // The only propagating orders from 380 to 740 nm are 0 and +1.
 export const roof = { x: 32, y: 22, z: -44.5, width: 0.86, length: 14, period: 490 };
-export const eastWall = 52;
+export const eastWall = 56;
 export const low = 380,
   high = 740;
 export const incidence = 0.62 / Math.hypot(1, 0.62);

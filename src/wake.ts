@@ -3,9 +3,23 @@ import * as T from 'three';
 export const depth = 0.66;
 export const poolWidth = 2.16;
 export const poolLength = 12.08;
+// The wider, still pools straddle the reflection of the analyzer
+// as seen from the central walk. Only the north-west bath has a paddle.
+export const frontWidth = 4.16;
+export const frontBathX = 4.3;
 export const bathX = 2.96;
 export const bathZ = -8.5;
 export const centreZ = -7.5;
+// Shared receiver plane for the still-water inverse path and the
+// moving-water caustic atlas. The west side sees the same ground face.
+export const groundGlass = {
+  x: -6.94,
+  base: 5.74,
+  top: 7.77,
+  halfWidth: 2.39,
+  reflectance: 0.42,
+  transmission: 0.46,
+};
 export const coping = { width: 0.12, top: 0.149 };
 export const westBank = -bathX - poolWidth / 2;
 export const paddle = {
