@@ -755,6 +755,9 @@ function prime() {
   heliograph.update(renderer);
   lanterns.update(renderer, pos.x, pos.z, true);
   person.visible = false;
+  // The paddle is often pressed mid-stride. Allocate the caustic atlas
+  // and run its additive pass now, while the shutter is still closed.
+  bath.draw(renderer);
   wing.prime(renderer);
   east.prepare(pos.x, 0);
   east.collect(renderer);
